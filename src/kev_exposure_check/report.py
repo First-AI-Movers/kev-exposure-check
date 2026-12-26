@@ -1,0 +1,100 @@
+"""Report building. The JSON report carries no wall-clock time, so equal inputs give equal bytes."""
+from __future__ import annotations
+
+import datetime
+import json
+
+from . import __version__
+
+LIMITS = [
+    "The KEV catalog has no version ranges. A match means the product has at least one KEV entry; it does not mean the "
+    "installed version is vulnerable. Check each CVE against the vendor advisory for the version in use.",
+    "A missing match is not a clean bill: the inventory name may differ from the catalog name, and KEV lists only "
+    "vulnerabilities with known exploitation, not all vulnerabilities.",
+    "EXACT = vendor and product both equal after normalization. PRODUCT_ONLY = product equal, vendor absent or different. "
+    "FUZZY (opt-in) = one product name's tokens contain the other's, or a vendor-level hit on a catch-all catalog entry.",
+    "This tool only reads the files you give it (and the official KEV feed if you pass --fetch). It scans no system.",
+]
+
+
+def build(kev_meta: dict, kev_source: str, assets: list, skipped: list, results: dict, fuzzy: bool, as_of: str | None,
+          inventory_files: list[str]) -> dict:
+    rows = []
+    counts = {"EXACT": 0, "PRODUCT_ONLY": 0, "FUZZY": 0}
+    flagged = 0
+    cve_ids: set[str] = set()
+    for idx, a in sorted(enumerate(assets), key=lambda t: (t[1].asset, t[1].vendor, t[1].product, t[1].version, t[0])):
+        exposures = results[idx]
+        if as_of:
+            for ex in exposures:
+                for c in ex["cves"]:
+                    c["past_due"] = bool(c["dueDate"]) and c["dueDate"] < as_of
+        if exposures:
+            flagged += 1
+        for ex in exposures:
+            counts[ex["confidence"]] += 1
+            cve_ids.update(c["cveID"] for c in ex["cves"])
+        rows.append({"asset": a.asset, "vendor": a.vendor, "product": a.product, "version": a.version,
+                     "source": a.source, "exposures": exposures})
+    return {
+        "schema": "kev-exposure-report/v1",
+        "tool": {"name": "kev-exposure-check", "version": __version__},
+        "kev": dict(kev_meta, source=kev_source),
+        "inventory": {"files": inventory_files, "assets": len(assets), "skipped_rows": skipped},
+        "options": {"fuzzy": fuzzy, "as_of": as_of},
+        "summary": {"assets_flagged": flagged, "assets_total": len(assets), "exposures_by_confidence": counts,
+                    "distinct_cves": len(cve_ids)},
+        "limits": LIMITS,
+        "assets": rows,
+    }
+
+
+def to_json(report: dict) -> str:
+    return json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def _cell(text: str) -> str:
+    return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def to_markdown(report: dict) -> str:
+    k, s = report["kev"], report["summary"]
+    out = ["# KEV exposure report", "",
+           f"Catalog `{k.get('catalogVersion')}` released {k.get('dateReleased')} ({k.get('entries_read')} entries, "
+           f"SHA-256 `{k.get('sha256')}`, read from {k.get('source')}).", "",
+           "## Read this first", ""]
+    out += [f"- {line}" for line in report["limits"]]
+    out += ["", "## Summary", "",
+            f"- Assets: {s['assets_total']}; flagged: {s['assets_flagged']}; distinct CVEs: {s['distinct_cves']}",
+            "- Exposures by confidence: " + ", ".join(f"{t} {n}" for t, n in s["exposures_by_confidence"].items()),
+            f"- Fuzzy matching: {'on' if report['options']['fuzzy'] else 'off'}"]
+    sk = report["inventory"]["skipped_rows"]
+    if sk:
+        out.append(f"- Skipped inventory rows: {len(sk)} (listed in the JSON report)")
+    flagged = [a for a in report["assets"] if a["exposures"]]
+    if flagged:
+        out += ["", "## Flagged assets", ""]
+    for a in flagged:
+        out += [f"### {_cell(a['asset'])}", "",
+                f"Inventory: vendor `{a['vendor'] or '-'}`, product `{a['product']}`, version `{a['version'] or '-'}`", ""]
+        for ex in a["exposures"]:
+            ransom = " ransomware use: known;" if ex["ransomware_known"] else ""
+            out.append(f"- **{ex['confidence']}** {_cell(ex['kev_vendor'])} / {_cell(ex['kev_product'])}: "
+                       f"{ex['cve_count']} CVE(s);{ransom} earliest due {ex['earliest_due_date'] or '-'}"
+                       + (f" ({_cell(ex['note'])})" if ex["note"] else ""))
+            out += ["", "  | CVE | Due | Ransomware | Name |", "  |---|---|---|---|"]
+            for c in ex["cves"]:
+                out.append(f"  | {c['cveID']} | {c['dueDate'] or '-'}{' (past due)' if c.get('past_due') else ''} | "
+                           f"{c['knownRansomwareCampaignUse']} | {_cell(c['name'])} |")
+            actions = sorted({c["requiredAction"] for c in ex["cves"] if c["requiredAction"]})
+            if actions:
+                out += ["", f"  Required action (catalog): {_cell(actions[0])}"
+                        + (f" (+{len(actions) - 1} other wording(s) in the JSON report)" if len(actions) > 1 else "")]
+            out.append("")
+    if not flagged:
+        out += ["", "No asset matched a KEV entry at the selected confidence. See the limits above."]
+    return "\n".join(out).rstrip() + "\n"
+
+
+def parse_date(text: str) -> str:
+    return datetime.date.fromisoformat(text).isoformat()

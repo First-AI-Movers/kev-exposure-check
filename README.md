@@ -1,0 +1,86 @@
+# kev-exposure-check
+
+Match your asset inventory against the CISA [Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog)
+(KEV) catalog and get a short list of "which of my products have a known-exploited vulnerability, how soon is it due, and is it
+used by ransomware". Built for small organisations that keep a spreadsheet or an SBOM, not a scanner.
+
+- **Reads files only.** It scans no host and no network. The one optional network use is `--fetch`, which downloads the official
+  CISA KEV JSON from one fixed HTTPS URL.
+- **Standard library only**, Python 3.10 or newer. No dependencies, no telemetry.
+- **Deterministic.** The same inputs give the same bytes (no timestamp in the JSON report).
+
+## Read this first: what a match means
+
+The KEV catalog lists vulnerabilities and the product they affect. It carries **no version ranges**. So a match means "this
+product has at least one KEV entry", **not** "the version you run is vulnerable". For each match, check the CVEs against the
+vendor's advisory for your version. And no match is not a clean bill: your inventory may name a product differently from the
+catalog, and KEV covers only vulnerabilities with known exploitation.
+
+## Install and run
+
+```sh
+pip install .                      # or run in place: PYTHONPATH=src python3 -m kev_exposure_check ...
+curl -sS -L -o kev.json https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
+kev-exposure-check --kev kev.json -i assets.csv                       # Markdown report on stdout
+kev-exposure-check --kev kev.json -i assets.csv -i sbom.cdx.json --format json -o report.json
+kev-exposure-check --fetch --save-kev kev.json -i assets.csv --as-of 2026-12-24
+```
+
+### Inventory formats
+
+| Format | Shape |
+|---|---|
+| CSV (`.csv`) | header `asset,vendor,product,version`; only `product` is required. `supplier`, `publisher`, `manufacturer` read as vendor; `software`, `application` as product; `hostname`, `host` as asset |
+| JSON | a list of objects with those keys, or `{"assets": [...]}` |
+| CycloneDX JSON | `components[]` (nested too): `name`, `version`, `supplier.name` (else `group`, else `publisher`), and `cpe` (the CPE vendor/product is tried as a second identity) |
+
+A row without a product is skipped and listed in the JSON report under `inventory.skipped_rows`. Only blank CSV lines and
+CycloneDX components that are not JSON objects are ignored without a record.
+
+## How matching works
+
+Names are normalized the same way on both sides: ASCII-folded, lower-cased, `&` read as "and", `+` as "plus", punctuation removed.
+A vendor also loses legal and filler words (Inc, Corporation, Ltd, GmbH, Software, Foundation, Systems, Technologies, Group, ...).
+A small built-in vendor alias table covers a few spellings; add your own with `--aliases aliases.json`
+(`{"your spelling": "catalog spelling"}`).
+
+| Tag | Meaning | On by default |
+|---|---|---|
+| `EXACT` | vendor and product both equal after normalization | yes |
+| `PRODUCT_ONLY` | product equal; the inventory has no vendor, or a different one (the note says which) | yes |
+| `FUZZY` | one product name's tokens contain the other's (a lone short or generic word never counts), or the catalog lists that vendor under a catch-all product such as "Multiple Products" (a vendor-level hit) | no, `--fuzzy` |
+
+When the vendor is known and an `EXACT` match exists, a same-named product of another vendor is not reported. Per asset, each
+catalog vendor/product pair is reported once with its best tag and all its CVEs, with the KEV `dueDate`,
+`knownRansomwareCampaignUse` and the catalog's `requiredAction`. `--as-of YYYY-MM-DD` marks CVEs whose due date is earlier.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | ran; no asset matched (or `--exit-zero`) |
+| 1 | ran; at least one asset matched |
+| 2 | usage error |
+| 3 | an input could not be read or is not shaped as expected |
+
+## Measured behaviour
+
+A synthetic benchmark against the live KEV catalog (matcher validation on by-construction ground truth, not a real-world exposure
+measure): 10,000 assets in about 0.4 s and 80 MiB on a 16-vCPU x86_64 machine; `--fuzzy` is about 0.6 s and 135 MiB and trades
+precision (about 0.95 on that benchmark) for reach. The benchmark itself is not part of this repository.
+
+## Development
+
+```sh
+python -m pip install -e . ruff pytest
+ruff check --select E9,F .
+python -m pytest -q
+```
+
+CI (`.github/workflows/ci.yml`) runs these on Python 3.10 to 3.13. Each action in that workflow is pinned to a
+full commit SHA, with its major tag kept as a comment.
+
+## Licence
+
+Apache License 2.0 (see `LICENSE` and `NOTICE`). Copyright 2026 Hernani Holding B.V., published under the First AI Movers brand.
+The KEV catalog is distributed by CISA under CC0 1.0 Universal; this project is not endorsed or certified by CISA or DHS.

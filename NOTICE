@@ -1,0 +1,7 @@
+kev-exposure-check
+Copyright 2026 Hernani Holding B.V., published under the First AI Movers brand.
+
+Licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product reads the CISA Known Exploited Vulnerabilities (KEV) catalog, which CISA distributes under CC0 1.0
+Universal. This product is not endorsed or certified by CISA or DHS.

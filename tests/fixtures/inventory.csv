@@ -1,0 +1,14 @@
+asset,vendor,product,version
+web-01,Examplesoft Corporation,Widget Server,4.2
+web-02,,widget server,4.2
+gw-01,Contoso Systems Inc.,Gateway Appliance,9.1
+gw-02,Contoso,gateway appliance,9.1
+mac-01,Fabrikam,Foo & Bar,1
+dev-01,FABRIKAM,.NET Thing,8
+cafe-01,Cafe Works,Plaza Suite,2
+mail-01,Globex,Quasar Mail Enterprise Edition,3
+core-01,Globex,Core,1
+vend-01,Examplesoft,Totally Different Product,1
+none-01,Nobody Ltd,Unlisted Tool,1
+cpp-01,Umbrella,C++ Runtime,17
+,Hooli,,1

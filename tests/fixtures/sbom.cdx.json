@@ -1,0 +1,38 @@
+{
+ "bomFormat": "CycloneDX",
+ "specVersion": "1.5",
+ "components": [
+  {
+   "type": "application",
+   "bom-ref": "pkg-a",
+   "name": "Nucleus",
+   "version": "2.0",
+   "supplier": {
+    "name": "Hooli Inc"
+   }
+  },
+  {
+   "type": "library",
+   "bom-ref": "pkg-b",
+   "name": "nuc",
+   "version": "2.0",
+   "cpe": "cpe:2.3:a:hooli:nucleus:2.0:*:*:*:*:*:*:*"
+  },
+  {
+   "type": "library",
+   "name": "left-pad",
+   "version": "1.0.0",
+   "components": [
+    {
+     "type": "library",
+     "name": "Quasar Mail",
+     "version": "1",
+     "group": "Globex"
+    }
+   ]
+  },
+  {
+   "type": "file"
+  }
+ ]
+}
