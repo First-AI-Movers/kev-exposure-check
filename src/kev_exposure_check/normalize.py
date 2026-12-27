@@ -64,9 +64,12 @@ def norm_vendor_base(text) -> str:
 def norm_vendor(text, aliases: dict[str, str] | None = None) -> str:
     out = norm_vendor_base(text)
     # User-supplied aliases take precedence over built-in aliases so e.g. {"MS": "Acme"}
-    # does not rewrite the key to "microsoft" or clobber "Microsoft".
+    # does not rewrite the key to "microsoft" or clobber "Microsoft". If the user's target
+    # itself is a built-in alias (e.g. {"Foo": "MS"}) and not overridden by the user,
+    # canonicalize it so it matches catalog entries.
     if aliases and out in aliases:
-        return aliases[out]
+        target = aliases[out]
+        return target if target in aliases else BUILTIN_VENDOR_ALIASES.get(target, target)
     return BUILTIN_VENDOR_ALIASES.get(out, out)
 
 

@@ -40,7 +40,7 @@ CycloneDX components that are not JSON objects are ignored without a record.
 
 ## How matching works
 
-Names are normalized the same way on both sides: ASCII-folded, lower-cased, `&` read as "and", `+` as "plus", punctuation removed.
+Names are normalized the same way on both sides: Unicode-preserving, accent-folded, lower-cased, `&` read as "and", `+` as "plus", punctuation removed.
 A vendor also loses legal and filler words (Inc, Corporation, Ltd, GmbH, Software, Foundation, Systems, Technologies, Group, ...).
 A small built-in vendor alias table covers a few spellings; add your own with `--aliases aliases.json`
 (`{"your spelling": "catalog spelling"}`).

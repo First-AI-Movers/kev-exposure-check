@@ -4,12 +4,22 @@ from __future__ import annotations
 import hashlib
 import http.client
 import json
+import urllib.parse
 import urllib.request
 
 OFFICIAL_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
+OFFICIAL_HOST = "www.cisa.gov"
 MAX_BYTES = 50 * 1024 * 1024
 REQUIRED = ("cveID", "vendorProject", "product")
 OPTIONAL_TEXT = ("vulnerabilityName", "dateAdded", "dueDate", "knownRansomwareCampaignUse", "requiredAction")
+
+
+class _CisaOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        parts = urllib.parse.urlsplit(newurl)
+        if parts.scheme != "https" or (parts.hostname or "").lower() != OFFICIAL_HOST:
+            raise KevError("refusing redirect outside https://www.cisa.gov/")
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
 class KevError(Exception):
@@ -17,12 +27,16 @@ class KevError(Exception):
 
 
 def fetch_official(timeout: float = 60.0) -> bytes:
-    if not OFFICIAL_URL.startswith("https://"):
-        raise KevError("refusing non-HTTPS KEV feed URL")
+    parts = urllib.parse.urlsplit(OFFICIAL_URL)
+    if parts.scheme != "https" or (parts.hostname or "").lower() != OFFICIAL_HOST:
+        raise KevError("refusing non-HTTPS or off-host KEV feed URL")
     req = urllib.request.Request(OFFICIAL_URL, headers={"User-Agent": "kev-exposure-check"})
+    opener = urllib.request.build_opener(_CisaOnlyRedirectHandler())
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (fixed https URL)
+        with opener.open(req, timeout=timeout) as resp:  # noqa: S310 (fixed https URL, restricted redirects)
             data = resp.read(MAX_BYTES + 1)
+    except KevError:
+        raise
     except (OSError, http.client.HTTPException) as exc:
         raise KevError(f"could not fetch the official KEV feed: {exc}") from exc
     if len(data) > MAX_BYTES:

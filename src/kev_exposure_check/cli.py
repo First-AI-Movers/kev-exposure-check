@@ -35,14 +35,17 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _default_file_mode(target: Path) -> int:
-    if target.is_symlink():
-        raise OSError("refusing to write through a symlink")
     try:
-        return stat.S_IMODE(target.stat().st_mode)
+        st = target.lstat()
     except FileNotFoundError:
         cur = os.umask(0o022)
         os.umask(cur)
         return 0o644 & ~cur
+    if stat.S_ISLNK(st.st_mode):
+        raise OSError("refusing to write through a symlink")
+    if not stat.S_ISREG(st.st_mode):
+        raise OSError("refusing to overwrite a non-regular file")
+    return stat.S_IMODE(st.st_mode)
 
 
 def _atomic_write_bytes(path: str, payload: bytes) -> None:

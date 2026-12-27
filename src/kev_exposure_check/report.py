@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 from urllib.parse import quote
 
@@ -74,6 +75,7 @@ def to_sarif(report: dict) -> str:
                     }
                 due = cve["dueDate"] or "-"
                 past = " (past due)" if cve.get("past_due") else ""
+                fp = hashlib.sha256(f"{asset['source']}\0{asset['asset']}\0{cve_id}".encode("utf-8")).hexdigest()[:16]
                 results.append({
                     "ruleId": cve_id,
                     "level": level_map.get(ex["confidence"], "note"),
@@ -86,6 +88,9 @@ def to_sarif(report: dict) -> str:
                             "artifactLocation": {"uri": quote(asset["source"], safe="")},
                         }
                     }],
+                    "partialFingerprints": {
+                        "primaryLocationLineHash": fp,
+                    },
                     "properties": {
                         "asset": asset["asset"],
                         "confidence": ex["confidence"],

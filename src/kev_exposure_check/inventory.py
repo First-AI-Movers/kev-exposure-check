@@ -110,10 +110,14 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
     assets: list[Asset] = []
     skipped: list[dict] = []
     if source.lower().endswith(".csv"):
-        reader = csv.DictReader(io.StringIO(text))
-        if not reader.fieldnames:
-            raise InventoryError(f"{source}: empty CSV")
         try:
+            reader = csv.DictReader(io.StringIO(text))
+            fieldnames = reader.fieldnames
+            if not fieldnames:
+                raise InventoryError(f"{source}: empty CSV")
+            norm_headers = {str(h).strip().lower() for h in fieldnames if h is not None}
+            if not (norm_headers & set(PRODUCT_KEYS)):
+                raise InventoryError(f"{source}: CSV header must include one of: {', '.join(PRODUCT_KEYS)}")
             for row in reader:
                 line_no = reader.line_num
                 if not any((v or "").strip() for v in row.values() if isinstance(v, str)):

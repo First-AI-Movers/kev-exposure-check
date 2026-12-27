@@ -118,11 +118,11 @@ def _exposure(tag: str, note: str, g: Group) -> dict:
     cves = [
         {
             "cveID": e["cveID"],
-            "name": e.get("vulnerabilityName", ""),
-            "dateAdded": e.get("dateAdded", ""),
-            "dueDate": e.get("dueDate", ""),
-            "knownRansomwareCampaignUse": e.get("knownRansomwareCampaignUse", "Unknown"),
-            "requiredAction": e.get("requiredAction", ""),
+            "name": e.get("vulnerabilityName") or "",
+            "dateAdded": e.get("dateAdded") or "",
+            "dueDate": e.get("dueDate") or "",
+            "knownRansomwareCampaignUse": e.get("knownRansomwareCampaignUse") or "Unknown",
+            "requiredAction": e.get("requiredAction") or "",
         }
         for e in g.entries
     ]

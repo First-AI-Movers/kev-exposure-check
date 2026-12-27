@@ -101,11 +101,12 @@ def test_fetch_uses_only_the_official_url(monkeypatch, tmp_path):
         def __exit__(self, *a):
             return False
 
-    def fake(req, timeout=None):
-        seen.append(req.full_url)
-        return R((FIX / "kev_mini.json").read_bytes())
+    class FakeOpener:
+        def open(self, req, timeout=None):
+            seen.append(req.full_url)
+            return R((FIX / "kev_mini.json").read_bytes())
 
-    monkeypatch.setattr(urllib.request, "urlopen", fake)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: FakeOpener())
     save = tmp_path / "saved.json"
     code = cli.main(["--fetch", "--save-kev", str(save), "-i", str(FIX / "inventory.csv"), "--format", "json", "-o", str(tmp_path / "o.json")])
     assert code == 1 and seen == ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"]
@@ -263,7 +264,7 @@ def test_adoption_examples_exist_and_keep_url_policy():
     assert "https://www.cisa.gov/" in text
 
 
-def test_opus_malformed_inputs_return_exit_3(tmp_path, capsys, monkeypatch):
+def test_malformed_inputs_return_exit_3(tmp_path, capsys, monkeypatch):
     # 1a. Deeply nested CycloneDX components (>100 depth) -> InventoryError -> exit 3
     nested_cdx = tmp_path / "deep_cdx.json"
     nested_cdx.write_text('{"bomFormat":"CycloneDX","components":' + '[{"name":"a","components":' * 120 + '[]' + '}]' * 120 + '}', encoding="utf-8")
@@ -286,6 +287,16 @@ def test_opus_malformed_inputs_return_exit_3(tmp_path, capsys, monkeypatch):
     big_csv.write_text("asset,vendor,product\nx,Acme," + "A" * 200000 + "\n", encoding="utf-8")
     assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(big_csv)]) == 3
 
+    # 1c2. Oversized CSV header (> 131072 chars) -> csv.Error caught -> exit 3
+    big_hdr = tmp_path / "big_hdr.csv"
+    big_hdr.write_text("asset,product," + "H" * 200000 + "\nx,Widget\n", encoding="utf-8")
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(big_hdr)]) == 3
+
+    # 1c3. CSV missing recognized product column (e.g. semicolon-delimited or wrong headers) -> exit 3
+    semi_csv = tmp_path / "semi.csv"
+    semi_csv.write_text("asset;vendor;product\nh1;Acme;Widget\n", encoding="utf-8")
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(semi_csv)]) == 3
+
     # 1d. Non-string dueDate in KEV with --as-of -> exit 3
     bad_due = tmp_path / "bad_due.json"
     bad_due.write_text(json.dumps({
@@ -300,7 +311,7 @@ def test_opus_malformed_inputs_return_exit_3(tmp_path, capsys, monkeypatch):
     capsys.readouterr()
 
 
-def test_opus_sarif_per_cve_ransomware_and_uri_encoding(tmp_path, capsys):
+def test_sarif_per_cve_ransomware_fingerprints_and_uri_encoding(tmp_path, capsys):
     kev_file = tmp_path / "k.json"
     kev_file.write_text(json.dumps({
         "vulnerabilities": [
@@ -309,17 +320,21 @@ def test_opus_sarif_per_cve_ransomware_and_uri_encoding(tmp_path, capsys):
         ]
     }))
     inv = tmp_path / "my assets.csv"
-    inv.write_text("asset,vendor,product\nhost-1,Acme,Box\n", encoding="utf-8")
+    inv.write_text("asset,vendor,product\nhost-1,Acme,Box\nhost-2,Acme,Box\n", encoding="utf-8")
     code = cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "sarif"])
     assert code == 1
     sarif = json.loads(capsys.readouterr().out)
-    by_cve = {r["ruleId"]: r for r in sarif["runs"][0]["results"]}
-    assert by_cve["CVE-2099-1"]["properties"]["ransomwareKnown"] is True
-    assert by_cve["CVE-2099-2"]["properties"]["ransomwareKnown"] is False
-    assert by_cve["CVE-2099-1"]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "my%20assets.csv"
+    results = sarif["runs"][0]["results"]
+    h1_cves = {r["ruleId"]: r for r in results if r["properties"]["asset"] == "host-1"}
+    h2_cves = {r["ruleId"]: r for r in results if r["properties"]["asset"] == "host-2"}
+    assert h1_cves["CVE-2099-1"]["properties"]["ransomwareKnown"] is True
+    assert h1_cves["CVE-2099-2"]["properties"]["ransomwareKnown"] is False
+    assert h1_cves["CVE-2099-1"]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "my%20assets.csv"
+    assert (h1_cves["CVE-2099-1"]["partialFingerprints"]["primaryLocationLineHash"]
+            != h2_cves["CVE-2099-1"]["partialFingerprints"]["primaryLocationLineHash"])
 
 
-def test_opus_unicode_product_and_punctuation_skipped_and_markdown_sanitized(tmp_path, capsys):
+def test_unicode_product_punctuation_skipped_and_markdown_sanitized(tmp_path, capsys):
     kev_file = tmp_path / "k.json"
     kev_file.write_text(json.dumps({
         "vulnerabilities": [
@@ -344,7 +359,7 @@ def test_opus_unicode_product_and_punctuation_skipped_and_markdown_sanitized(tmp
     assert "<script>" not in md and "\r" not in md and "&lt;script&gt;" in md
 
 
-def test_opus_user_alias_precedence_and_atomic_mode_and_symlink_refusal(tmp_path, capsys):
+def test_user_alias_precedence_target_canonicalization_and_atomic_write_guards(tmp_path, capsys):
     kev_file = tmp_path / "k.json"
     kev_file.write_text(json.dumps({
         "vulnerabilities": [
@@ -376,3 +391,19 @@ def test_opus_user_alias_precedence_and_atomic_mode_and_symlink_refusal(tmp_path
     link.symlink_to(real)
     assert cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "json", "-o", str(link)]) == 3
     assert real.read_text() == "keep"
+
+    # Non-regular file (FIFO) refused cleanly with exit 3
+    import os
+
+    fifo = tmp_path / "pipe.json"
+    os.mkfifo(fifo)
+    assert cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "json", "-o", str(fifo)]) == 3
+
+    # User alias target canonicalized through built-in aliases: {"Foo": "MS"} -> "microsoft"
+    al2 = tmp_path / "al2.json"
+    al2.write_text(json.dumps({"Foo": "MS"}))
+    inv2 = tmp_path / "i2.csv"
+    inv2.write_text("asset,vendor,product\nh3,Foo,Thing\n")
+    assert cli.main(["--kev", str(kev_file), "-i", str(inv2), "--aliases", str(al2), "--format", "json"]) == 1
+    doc2 = json.loads(capsys.readouterr().out)
+    assert [(e["confidence"], e["kev_vendor"]) for e in doc2["assets"][0]["exposures"]] == [("EXACT", "Microsoft")]

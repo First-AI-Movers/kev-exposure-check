@@ -114,12 +114,24 @@ def test_fetch_handles_http_exception(monkeypatch):
     import http.client
     import urllib.request
 
-    def boom(*a, **k):
-        raise http.client.IncompleteRead(b"partial")
+    class FakeOpener:
+        def open(self, req, timeout=None):
+            raise http.client.IncompleteRead(b"partial")
 
-    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *a: FakeOpener())
     with pytest.raises(kev.KevError, match="could not fetch"):
         kev.fetch_official()
+
+
+def test_fetch_redirect_handler_refuses_off_host_and_http():
+    import urllib.request
+
+    handler = kev._CisaOnlyRedirectHandler()
+    req = urllib.request.Request(kev.OFFICIAL_URL)
+    with pytest.raises(kev.KevError, match="refusing redirect"):
+        handler.redirect_request(req, None, 302, "Found", {}, "https://evil.example/kev.json")
+    with pytest.raises(kev.KevError, match="refusing redirect"):
+        handler.redirect_request(req, None, 302, "Found", {}, "http://" + "www.cisa.gov/kev.json")
 
 
 def test_csv_bom_crlf_quoted_commas_and_extra_columns(tmp_path):
@@ -230,7 +242,7 @@ def test_normalize_aliases_and_catch_all_variants():
     assert nz.related_by_containment(frozenset({"widget"}), frozenset({"widget", "pro"}), True)
 
 
-def test_opus_catch_all_tightened_cross_identity_confirmed_and_csv_line_num(tmp_path):
+def test_catch_all_tightened_cross_identity_confirmed_null_fields_and_csv_line_num(tmp_path):
     # 5. Tightened is_catch_all
     assert nz.is_catch_all("multiple products")
     assert nz.is_catch_all("multiple widget devices")
@@ -252,3 +264,22 @@ def test_opus_catch_all_tightened_cross_identity_confirmed_and_csv_line_num(tmp_
     assets, skipped = inventory.read(str(csv_path))
     assert len(assets) == 1 and len(skipped) == 1
     assert skipped[0]["line"] == 5
+
+    # Null optional KEV fields coerce cleanly to defaults instead of None
+    _, null_entries = kev.parse(json.dumps({
+        "vulnerabilities": [{
+            "cveID": "CVE-2099-77",
+            "vendorProject": "Acme",
+            "product": "Box",
+            "vulnerabilityName": None,
+            "dateAdded": None,
+            "dueDate": None,
+            "knownRansomwareCampaignUse": None,
+            "requiredAction": None,
+        }]
+    }).encode("utf-8"))
+    null_idx = matcher.Index(null_entries)
+    (hit,) = matcher.match_asset(inventory.Asset("a", "Acme", "Box", "1", "t"), null_idx)
+    c = hit["cves"][0]
+    assert c["name"] == "" and c["dateAdded"] == "" and c["dueDate"] == ""
+    assert c["knownRansomwareCampaignUse"] == "Unknown" and c["requiredAction"] == ""
