@@ -1,0 +1,73 @@
+name: KEV Exposure Check
+description: Match CSV, JSON, or CycloneDX SBOM asset inventories against the CISA Known Exploited Vulnerabilities (KEV) catalog. Offline-first, stdlib-only, JSON/Markdown/SARIF.
+author: Hernani Holding B.V.
+branding:
+  icon: alert-triangle
+  color: orange
+inputs:
+  inventory-path:
+    description: Path to asset inventory (.csv, .json, or CycloneDX .cdx.json).
+    required: true
+  kev-path:
+    description: Path to a local CISA KEV catalog JSON file. Leave empty only when fetch=true.
+    required: false
+    default: ""
+  fetch:
+    description: Download the official CISA KEV JSON from cisa.gov when kev-path is empty ("true" or "false").
+    required: false
+    default: "false"
+  fuzzy:
+    description: Enable opt-in FUZZY product matching ("true" or "false").
+    required: false
+    default: "false"
+  aliases-path:
+    description: Optional vendor alias JSON file.
+    required: false
+    default: ""
+  as-of:
+    description: Optional YYYY-MM-DD date to flag overdue KEV due dates.
+    required: false
+    default: ""
+  fail-on-match:
+    description: Fail the step (exit 1) when at least one asset matches KEV ("true" or "false").
+    required: false
+    default: "true"
+  report-path:
+    description: Output path for the JSON report.
+    required: false
+    default: kev-exposure-report.json
+  sarif-path:
+    description: Optional output path for a SARIF 2.1.0 report for GitHub Code Scanning.
+    required: false
+    default: ""
+outputs:
+  result:
+    description: CLEAN, MATCHED, or ERROR.
+    value: ${{ steps.check.outputs.result }}
+  assets-flagged:
+    description: Number of assets with at least one KEV match.
+    value: ${{ steps.check.outputs.assets_flagged }}
+  distinct-cves:
+    description: Number of distinct KEV CVEs matched.
+    value: ${{ steps.check.outputs.distinct_cves }}
+  report-path:
+    description: Path of the written JSON report.
+    value: ${{ steps.check.outputs.report_path }}
+runs:
+  using: composite
+  steps:
+    - id: check
+      shell: sh
+      # Inputs travel strictly via environment variables, never interpolated into shell text.
+      env:
+        KEV_INVENTORY_PATH: ${{ inputs.inventory-path }}
+        KEV_CATALOG_PATH: ${{ inputs.kev-path }}
+        KEV_FETCH: ${{ inputs.fetch }}
+        KEV_FUZZY: ${{ inputs.fuzzy }}
+        KEV_ALIASES_PATH: ${{ inputs.aliases-path }}
+        KEV_AS_OF: ${{ inputs.as-of }}
+        KEV_FAIL_ON_MATCH: ${{ inputs.fail-on-match }}
+        KEV_REPORT_PATH: ${{ inputs.report-path }}
+        KEV_SARIF_PATH: ${{ inputs.sarif-path }}
+        KEV_ACTION_DIR: ${{ github.action_path }}
+      run: sh "$KEV_ACTION_DIR/bin/kev-exposure-check-ci"

@@ -2,6 +2,8 @@
 
 ## 1.0.0
 
+- Added a GitHub Action (`action.yml`) and a GitLab CI/CD component (`templates/kev-exposure-check.yml`). The check runs isolated from the
+  repository under test, and a failed run never reports an older report as its result.
 - Fail-closed exit 3 for deeply nested JSON/CycloneDX, oversized CSV headers and fields, CSV files missing a recognized product column, non-string KEV optional fields, and lone surrogates.
 - Restricted `--fetch` redirects to `https://www.cisa.gov/` only.
 - Derived SARIF `properties.ransomwareKnown` per CVE, added per-asset/CVE `partialFingerprints`, and percent-encoded `artifactLocation.uri`.

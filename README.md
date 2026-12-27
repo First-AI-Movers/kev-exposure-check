@@ -85,6 +85,23 @@ docker build -t kev-exposure-check .
 docker run --rm -v "$PWD:/data:ro" kev-exposure-check --kev /data/kev.json -i /data/assets.csv
 ```
 
+## Use it as a GitHub Action
+
+```yaml
+      - uses: OWNER/kev-exposure-check@FULL_40_CHARACTER_COMMIT_SHA # OWNER is the owner of this repository
+        with:
+          inventory-path: inventory.csv
+          fetch: "true"
+          sarif-path: kev-exposure.sarif
+```
+
+`fetch: "true"` downloads the official CISA catalog once per run. To stay offline, set `kev-path` to a catalog file
+instead. Give paths relative to the repository root, so that code scanning opens the right file. The step fails when an
+asset matches (unless `fail-on-match` is `"false"`) and on any input it cannot read. Outputs: `result` (`CLEAN`,
+`MATCHED` or `ERROR`), `assets-flagged`, `distinct-cves` and `report-path`. The action needs Python 3.10 or later on the
+runner and installs nothing. For GitLab, `templates/kev-exposure-check.yml` is a CI/CD component with
+the same settings except `aliases-path`.
+
 ## Development
 
 ```sh

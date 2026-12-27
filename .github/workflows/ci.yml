@@ -30,3 +30,36 @@ jobs:
         run: python -m pytest -q
       - name: Smoke the installed command
         run: kev-exposure-check --kev tests/fixtures/kev_mini.json -i tests/fixtures/inventory.csv --exit-zero > /dev/null
+
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - id: matched
+        uses: ./
+        with:
+          inventory-path: tests/fixtures/sbom.cdx.json
+          kev-path: tests/fixtures/kev_mini.json
+          fail-on-match: "false"
+          report-path: out/report.json
+          sarif-path: out/report.sarif
+      # The same report path again, now with an input that does not exist: the older report must not become the result.
+      - id: refused
+        continue-on-error: true
+        uses: ./
+        with:
+          inventory-path: missing.csv
+          kev-path: tests/fixtures/kev_mini.json
+          report-path: out/report.json
+      - name: Check the outputs of both runs
+        env:
+          MATCHED: ${{ steps.matched.outputs.result }}
+          REFUSED: ${{ steps.refused.outputs.result }}
+          REFUSED_STEP: ${{ steps.refused.outcome }}
+        run: |
+          test "$MATCHED" = MATCHED
+          test "$REFUSED" = ERROR
+          test "$REFUSED_STEP" = failure
+          python3 -c 'import json; assert json.load(open("out/report.sarif"))["runs"][0]["results"]'
