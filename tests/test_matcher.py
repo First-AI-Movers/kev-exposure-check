@@ -202,7 +202,7 @@ def test_deeply_nested_cyclonedx_with_cpe_fallback_and_non_dict_skipped(tmp_path
     p = tmp_path / "deep.cdx.json"
     p.write_text(json.dumps(nested), encoding="utf-8")
     assets, skipped = inventory.read(str(p))
-    assert skipped == []
+    assert [row["cells"] for row in skipped] == [['"not-a-dict"']]
     assert any(a.product == "deep product" for a in assets)
     assert len(assets) == 5
 

@@ -16,6 +16,7 @@ LIMITS = [
     "vulnerabilities with known exploitation, not all vulnerabilities.",
     "EXACT = vendor and product both equal after normalization. PRODUCT_ONLY = product equal, vendor absent or different. "
     "FUZZY (opt-in) = one product name's tokens contain the other's, or a vendor-level hit on a catch-all catalog entry.",
+    "Of a CycloneDX SBOM the main component, the components and the services are read, not the tools that made the file.",
     "This tool only reads the files you give it (and the official KEV feed if you pass --fetch). It scans no system.",
 ]
 
@@ -41,9 +42,10 @@ def build(kev_meta: dict, kev_source: str, assets: list, skipped: list, results:
             counts[ex["confidence"]] += 1
             cve_ids.update(c["cveID"] for c in ex["cves"])
         rows.append({"asset": a.asset, "vendor": a.vendor, "product": a.product, "version": a.version,
-                     "source": a.source, "line": a.line, "exposures": exposures})
+                     "source": a.source, "line": a.line, "doubt": a.doubt, "cells": a.cells, "exposures": exposures})
     return {
         "schema": "kev-exposure-report/v1",
+        "complete": not (skipped or any(a.doubt for a in assets)),
         "tool": {"name": "kev-exposure-check", "version": __version__},
         "kev": dict(kev_meta, source=kev_source),
         "inventory": {"files": inventory_files, "assets": len(assets), "skipped_rows": skipped},
@@ -127,6 +129,7 @@ def to_sarif(report: dict) -> str:
             "results": results,
             "properties": {
                 "schema": report["schema"],
+                "complete": report["complete"],
                 "catalogVersion": report["kev"].get("catalogVersion"),
                 "catalogSha256": report["kev"].get("sha256"),
                 "asOf": report["options"].get("as_of"),
@@ -159,15 +162,22 @@ def to_markdown(report: dict) -> str:
            f"SHA-256 `{_code(k.get('sha256'))}`, read from {_cell(k.get('source'))}).", "",
            "## Read this first", ""]
     out += [f"- {line}" for line in report["limits"]]
-    out += ["", "## Summary", "",
-            f"- Assets: {s['assets_total']}; flagged: {s['assets_flagged']}; distinct CVEs: {s['distinct_cves']}",
+    out += ["", "## Summary", ""]
+    if not report["complete"]:
+        out.append("- **INCOMPLETE.** Not every entry could be read with certainty, so a match may be missing. See \"Check these entries\".")
+    out += [f"- Assets: {s['assets_total']}; flagged: {s['assets_flagged']}; distinct CVEs: {s['distinct_cves']}",
             "- Exposures by confidence: " + ", ".join(f"{t} {n}" for t, n in s["exposures_by_confidence"].items()),
             f"- Fuzzy matching: {'on' if report['options']['fuzzy'] else 'off'}"]
     if report["options"].get("as_of"):
         out.append(f"- As-of date: {report['options']['as_of']}")
     sk = report["inventory"]["skipped_rows"]
-    if sk:
-        out.append(f"- Skipped inventory rows: {len(sk)} (listed in the JSON report)")
+    doubtful = [a for a in report["assets"] if a["doubt"]]
+    if sk or doubtful:
+        out += ["", "## Check these entries", ""]
+        for r, what in [(r, f"skipped, {r['reason']}") for r in sk] + [(a, f"read as product `{_code(a['product'])}`, {a['doubt']}") for a in doubtful]:
+            place = f", line {r['line']}" if r["line"] else ""
+            reason = what if r in doubtful else _cell(what)
+            out.append(f"- {_cell(r['source'])}{place}: {reason}; it holds " + (", ".join(f"`{_code(c)}`" for c in r["cells"]) or "nothing"))
     flagged = [a for a in report["assets"] if a["exposures"]]
     if flagged:
         out += ["", "## Flagged assets", ""]
@@ -189,7 +199,8 @@ def to_markdown(report: dict) -> str:
                         + (f" (+{len(actions) - 1} other wording(s) in the JSON report)" if len(actions) > 1 else "")]
             out.append("")
     if not flagged:
-        out += ["", "No asset matched a KEV entry at the selected confidence. See the limits above."]
+        out += ["", "No asset matched a KEV entry at the selected confidence. See the limits above."
+                + ("" if report["complete"] else " **This run is incomplete.**")]
     return "\n".join(out).rstrip() + "\n"
 
 

@@ -9,6 +9,10 @@ used by ransomware". Built for small organisations that keep a spreadsheet or an
 - **Standard library only**, Python 3.10 or newer. No dependencies, no telemetry.
 - **Deterministic.** The same inputs give the same bytes (no timestamp in the JSON report).
 
+> **Not reviewed yet (27 December 2026).** This version has not passed our independent review, and there is no release of it. It can miss a
+> product without a word, for example when your list writes a name in another way than the catalog, or when a damaged row still looks
+> right. Do not take "no match" as proof. A reviewed version follows.
+
 ## Read this first: what a match means
 
 The KEV catalog lists vulnerabilities and the product they affect. It carries **no version ranges**. So a match means "this
@@ -33,11 +37,12 @@ kev-exposure-check --fetch --save-kev kev.json -i assets.csv --as-of 2026-12-24
 |---|---|
 | CSV (`.csv`) | header `asset,vendor,product,version`; only `product` is required. `supplier`, `publisher`, `manufacturer` read as vendor; `software`, `application` as product; `hostname`, `host` as asset |
 | JSON | a list of objects with those keys, or `{"assets": [...]}` |
-| CycloneDX JSON | `components[]` (nested too): `name`, `version`, `supplier.name` (else `group`, else `publisher`), and `cpe` (the CPE vendor/product is tried as a second identity) |
+| CycloneDX JSON | `metadata.component`, `components[]` and `services[]` (nested too): `name`, `version`, `supplier.name` (else `group`, else `publisher`), and `cpe` (the CPE vendor/product is tried as a second identity) |
 
-A row without a product is skipped and listed in the JSON report under `inventory.skipped_rows`, and so is a component whose nested
-`components` is not a list. Only blank CSV lines and
-CycloneDX components that are not JSON objects are ignored without a record.
+**What cannot be read is named, and the run is incomplete.** A row without a product, a CSV row with more or fewer cells than the header, a component
+that is no object or has no name, and components at a place the tool does not read (`pedigree`, `annotations`, `declarations`, `formulation`) are listed
+under "Check these entries" with their content. The report then says INCOMPLETE and the exit code is 4, also when other entries match, and so for a file with nothing to check. Only blank CSV
+lines and the tools that made an SBOM (`metadata.tools`) are left out without a record.
 
 ### Paths and SARIF
 
@@ -71,6 +76,7 @@ catalog vendor/product pair is reported once with its best tag and all its CVEs,
 | 1 | ran; at least one asset matched |
 | 2 | usage error |
 | 3 | an input could not be read or is not shaped as expected |
+| 4 | ran, but incomplete: some entries need a look, whether or not others matched (`--exit-zero` does not change this) |
 
 ## Measured behaviour
 

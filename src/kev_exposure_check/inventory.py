@@ -28,6 +28,8 @@ class Asset:
     source: str
     identities: list[tuple[str, str]] = field(default_factory=list)  # extra (vendor, product), e.g. from a CPE
     line: int | None = None  # the CSV line the row ends on; JSON gives no line numbers
+    doubt: str = ""  # why this entry may have been read wrongly
+    cells: list[str] = field(default_factory=list)  # with a doubt: the text of the whole row
 
     def all_identities(self) -> list[tuple[str, str]]:
         return [(self.vendor, self.product)] + list(self.identities)
@@ -77,17 +79,40 @@ def _cpe_identity(cpe: str) -> tuple[str, str] | None:
     return vendor, product
 
 
+def _shown(value) -> list[str]:
+    """The content of an entry that was not read, so that the report can name it."""
+    return [json.dumps(value, ensure_ascii=False)]
+
+
+def _row_cells(row: dict) -> list[str]:
+    cells = [c for v in row.values() for c in (v if isinstance(v, list) else [v])]
+    return [c.strip() for c in cells if c and c.strip()]
+
+
+#: Places of a CycloneDX file that can hold a component and are not read. ``metadata.tools`` names what made the file.
+UNREAD_IN_COMPONENT = ("ancestors", "descendants", "variants")
+UNREAD_IN_BOM = ("annotations", "declarations", "formulation")
+
+
+def _holds_component(value) -> bool:
+    if isinstance(value, dict):
+        return any(k in ("component", "components", "service", "services") and v or _holds_component(v) for k, v in value.items())
+    return isinstance(value, list) and any(_holds_component(v) for v in value)
+
+
 def _walk_components(components, source: str, out: list[Asset], skipped: list[dict], counter: list[int]) -> None:
     if not isinstance(components, list):
         return
     if len(counter) > 1 and counter[1] > 100:
         raise InventoryError(f"{source}: CycloneDX components nested too deeply")
     for comp in components:
-        if not isinstance(comp, dict):
-            continue
         counter[0] += 1
+        if not isinstance(comp, dict):
+            skipped.append({"source": source, "line": None, "reason": f"component {counter[0]} is not an object", "cells": _shown(comp)})
+            continue
         name = str(comp.get("name") or "").strip()
-        supplier = comp.get("supplier") if isinstance(comp.get("supplier"), dict) else {}
+        maker = comp.get("supplier") or comp.get("provider")  # a service names its provider
+        supplier = maker if isinstance(maker, dict) else {}
         vendor = str(supplier.get("name") or comp.get("group") or comp.get("publisher") or "").strip()
         cpe = _cpe_identity(str(comp.get("cpe") or ""))
         if not name and cpe:
@@ -99,11 +124,20 @@ def _walk_components(components, source: str, out: list[Asset], skipped: list[di
                 a.identities.append(cpe)
             out.append(a)
         else:
-            skipped.append({"source": source, "line": None, "reason": f"component {counter[0]} has no name or cpe"})
+            skipped.append({"source": source, "line": None, "reason": f"component {counter[0]} has no name or cpe",
+                            "cells": _shown({k: v for k, v in comp.items() if k not in ("components", "services")})})
+        pedigree = comp.get("pedigree") if isinstance(comp.get("pedigree"), dict) else {}
+        for key in UNREAD_IN_COMPONENT:
+            if pedigree.get(key):
+                skipped.append({"source": source, "line": None, "reason": f"component {counter[0]} has '{key}' in its pedigree; they were not read",
+                                "cells": _shown(pedigree[key])})
+        if comp.get("services"):
+            _walk_components(comp["services"] if isinstance(comp["services"], list) else [comp["services"]], source, out, skipped, counter)
         nested = comp.get("components")
         if nested is not None and not isinstance(nested, list):
             skipped.append({"source": source, "line": None,
-                            "reason": f"component {counter[0]} has nested 'components' that are not a list; they were not read"})
+                            "reason": f"component {counter[0]} has nested 'components' that are not a list; they were not read",
+                            "cells": _shown(nested)})
         elif nested:
             if len(counter) == 1:
                 counter.append(1)
@@ -145,8 +179,10 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
                     continue
                 a = _from_row(row, source, line_no, line_no)
                 if a is None:
-                    skipped.append({"source": source, "line": line_no, "reason": "no product column value"})
+                    skipped.append({"source": source, "line": line_no, "reason": "no product column value", "cells": _row_cells(row)})
                 else:
+                    if None in row or None in row.values():
+                        a.doubt, a.cells = "more or fewer cells than the header; check the commas and the quotes in that row", _row_cells(row)
                     assets.append(a)
         except csv.Error as exc:
             raise InventoryError(f"{source}: malformed CSV: {exc}") from exc
@@ -159,7 +195,15 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
         comps = doc.get("components")
         if comps is not None and not isinstance(comps, list):
             raise InventoryError(f"{source}: CycloneDX 'components' must be a list")
-        _walk_components(comps, source, assets, skipped, [0])
+        counter = [0]
+        metadata = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+        for part in (metadata.get("component"), doc.get("services")):
+            if part:
+                _walk_components(part if isinstance(part, list) else [part], source, assets, skipped, counter)
+        _walk_components(comps, source, assets, skipped, counter)
+        for key in UNREAD_IN_BOM:
+            if _holds_component(doc.get(key)):
+                skipped.append({"source": source, "line": None, "reason": f"components stand under '{key}'; they were not read", "cells": _shown(doc[key])})
         return assets, skipped
     rows = doc.get("assets") if isinstance(doc, dict) else doc
     if not isinstance(rows, list):
@@ -167,7 +211,7 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
     for ordinal, row in enumerate(rows, start=1):
         a = _from_row(row, source, ordinal) if isinstance(row, dict) else None
         if a is None:
-            skipped.append({"source": source, "line": ordinal, "reason": "not an object with a product"})
+            skipped.append({"source": source, "line": ordinal, "reason": "not an object with a product", "cells": _shown(row)})
         else:
             assets.append(a)
     return assets, skipped
