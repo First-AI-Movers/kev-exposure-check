@@ -5,7 +5,9 @@ import csv
 import io
 import json
 import os
+import re
 from dataclasses import dataclass, field
+from urllib.parse import unquote
 
 MAX_BYTES = 100 * 1024 * 1024
 VENDOR_KEYS = ("vendor", "supplier", "publisher", "manufacturer")
@@ -48,16 +50,23 @@ def _from_row(row: dict, source: str, ordinal: int) -> Asset | None:
 
 
 def _cpe_identity(cpe: str) -> tuple[str, str] | None:
-    parts = cpe.split(":")
-    if len(parts) >= 5 and parts[0] == "cpe" and parts[1] == "2.3":
-        vendor, product = parts[3], parts[4]
-    elif len(parts) >= 4 and parts[0] == "cpe" and parts[1].startswith("/"):
-        vendor, product = parts[2], parts[3]
+    if cpe.startswith("cpe:2.3:"):
+        parts = re.split(r"(?<!\\):", cpe)
+        if len(parts) < 5:
+            return None
+        vendor = parts[3].replace(r"\:", ":").replace("_", " ")
+        product = parts[4].replace(r"\:", ":").replace("_", " ")
+    elif cpe.startswith("cpe:/"):
+        parts = cpe.split(":")
+        if len(parts) < 4:
+            return None
+        vendor = unquote(parts[2]).replace("_", " ")
+        product = unquote(parts[3]).replace("_", " ")
     else:
         return None
     if vendor in ("*", "-", "") or product in ("*", "-", ""):
         return None
-    return vendor.replace("_", " "), product.replace("_", " ")
+    return vendor, product
 
 
 def _walk_components(components, source: str, out: list[Asset], skipped: list[dict], counter: list[int]) -> None:

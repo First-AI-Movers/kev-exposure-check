@@ -83,6 +83,7 @@ def test_output_file_and_no_network_by_default(tmp_path, monkeypatch):
         raise AssertionError("network used without --fetch")
 
     monkeypatch.setattr(urllib.request, "urlopen", boom)
+    monkeypatch.setattr(urllib.request, "build_opener", boom)
     out = tmp_path / "r.md"
     assert cli.main(BASE + ["-o", str(out)]) == 1
     assert out.read_text().startswith("# KEV exposure report")
@@ -259,7 +260,7 @@ def test_adoption_examples_exist_and_keep_url_policy():
     adoption = pathlib.Path(__file__).resolve().parents[1] / "examples" / "adoption.md"
     text = adoption.read_text(encoding="utf-8")
     assert "SARIF" in text and "pre-commit" in text and "docker run" in text
-    assert "pip install kev-exposure-check" in text and "pip install ." not in text
+    assert "pip install dist/kev_exposure_check-1.0.0-py3-none-any.whl" in text and "pip install ." not in text
     assert "fetching the official CISA KEV feed" in text
     assert "https://www.cisa.gov/" in text
 
@@ -304,10 +305,11 @@ def test_malformed_inputs_return_exit_3(tmp_path, capsys, monkeypatch):
     }))
     assert cli.main(["--kev", str(bad_due), "-i", str(FIX / "inventory.csv"), "--as-of", "2099-02-01"]) == 3
 
-    # 1e. Lone surrogate in JSON inventory -> exit 3 on write (never exit 1 / traceback)
+    # 1e. Lone surrogate in JSON inventory -> exit 3 on write AND on --format sarif (never exit 1 / traceback)
     surr = tmp_path / "surr.json"
-    surr.write_text('[{"asset": "bad", "vendor": "Acme", "product": "Widget Server\\ud800"}]', encoding="utf-8")
+    surr.write_text('[{"asset": "bad\\ud800", "vendor": "Examplesoft", "product": "Widget Server"}]', encoding="utf-8")
     assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(surr), "-o", str(tmp_path / "o.json")]) == 3
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(surr), "--format", "sarif"]) == 3
     capsys.readouterr()
 
 
@@ -320,18 +322,17 @@ def test_sarif_per_cve_ransomware_fingerprints_and_uri_encoding(tmp_path, capsys
         ]
     }))
     inv = tmp_path / "my assets.csv"
-    inv.write_text("asset,vendor,product\nhost-1,Acme,Box\nhost-2,Acme,Box\n", encoding="utf-8")
+    inv.write_text("asset,vendor,product,version\nhost-1,Acme,Box,1.0\nhost-1,Acme,Box,2.0\n", encoding="utf-8")
     code = cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "sarif"])
     assert code == 1
     sarif = json.loads(capsys.readouterr().out)
     results = sarif["runs"][0]["results"]
-    h1_cves = {r["ruleId"]: r for r in results if r["properties"]["asset"] == "host-1"}
-    h2_cves = {r["ruleId"]: r for r in results if r["properties"]["asset"] == "host-2"}
-    assert h1_cves["CVE-2099-1"]["properties"]["ransomwareKnown"] is True
-    assert h1_cves["CVE-2099-2"]["properties"]["ransomwareKnown"] is False
-    assert h1_cves["CVE-2099-1"]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "my%20assets.csv"
-    assert (h1_cves["CVE-2099-1"]["partialFingerprints"]["primaryLocationLineHash"]
-            != h2_cves["CVE-2099-1"]["partialFingerprints"]["primaryLocationLineHash"])
+    c1 = [r for r in results if r["ruleId"] == "CVE-2099-1"]
+    c2 = [r for r in results if r["ruleId"] == "CVE-2099-2"]
+    assert all(r["properties"]["ransomwareKnown"] is True for r in c1)
+    assert all(r["properties"]["ransomwareKnown"] is False for r in c2)
+    assert c1[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "my%20assets.csv"
+    assert len({r["partialFingerprints"]["primaryLocationLineHash"] for r in c1}) == 2
 
 
 def test_unicode_product_punctuation_skipped_and_markdown_sanitized(tmp_path, capsys):
@@ -357,6 +358,18 @@ def test_unicode_product_punctuation_skipped_and_markdown_sanitized(tmp_path, ca
     md = capsys.readouterr().out
     assert code_md == 1
     assert "<script>" not in md and "\r" not in md and "&lt;script&gt;" in md
+
+    # Markdown escapes [ and ] so links/images cannot be injected
+    link_kev = tmp_path / "link_k.json"
+    link_kev.write_text(json.dumps({
+        "dateReleased": "2099-01-01[x]",
+        "vulnerabilities": [{"cveID": "CVE-2099-5", "vendorProject": "Acme", "product": "Box", "vulnerabilityName": "[click](evil)"}],
+    }))
+    link_inv = tmp_path / "link_i.csv"
+    link_inv.write_text("asset,vendor,product\nh1,Acme,Box\n")
+    assert cli.main(["--kev", str(link_kev), "-i", str(link_inv), "--format", "markdown"]) == 1
+    md2 = capsys.readouterr().out
+    assert "\\[click\\](evil)" in md2 and "2099-01-01\\[x\\]" in md2
 
 
 def test_user_alias_precedence_target_canonicalization_and_atomic_write_guards(tmp_path, capsys):

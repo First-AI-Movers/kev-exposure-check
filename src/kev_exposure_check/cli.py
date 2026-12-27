@@ -128,25 +128,21 @@ def main(argv: list[str] | None = None) -> int:
     results = [matcher.match_asset(a, index, args.fuzzy) for a in assets]
     files = [p.replace("\\", "/").rsplit("/", 1)[-1] for p in args.inventory]
     rep = report.build(meta, "fetch" if args.fetch else "file", assets, skipped, results, args.fuzzy, as_of, files)
-    if args.format == "json":
-        text = report.to_json(rep)
-    elif args.format == "sarif":
-        text = report.to_sarif(rep)
-    else:
-        text = report.to_markdown(rep)
-    if args.output:
-        try:
-            _atomic_write_bytes(args.output, text.encode("utf-8"))
-        except (OSError, UnicodeError) as exc:
-            print(f"error: could not write output: {exc}", file=sys.stderr)
-            return 3
-    else:
-        try:
-            encoded = text.encode("utf-8")  # fail closed on lone surrogates before printing
+    try:
+        if args.format == "json":
+            text = report.to_json(rep)
+        elif args.format == "sarif":
+            text = report.to_sarif(rep)
+        else:
+            text = report.to_markdown(rep)
+        encoded = text.encode("utf-8")  # fail closed on lone surrogates before printing/writing
+        if args.output:
+            _atomic_write_bytes(args.output, encoded)
+        else:
             sys.stdout.write(encoded.decode("utf-8"))
-        except (OSError, UnicodeError) as exc:
-            print(f"error: could not write output: {exc}", file=sys.stderr)
-            return 3
+    except (OSError, UnicodeError) as exc:
+        print(f"error: could not write output: {exc}", file=sys.stderr)
+        return 3
     if skipped:
         print(f"warning: {len(skipped)} inventory row(s) skipped (see the JSON report)", file=sys.stderr)
     return 0 if args.exit_zero or rep["summary"]["assets_flagged"] == 0 else 1

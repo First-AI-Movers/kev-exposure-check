@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - run: python -m pip install kev-exposure-check
+      - run: python -m pip install dist/kev_exposure_check-1.0.0-py3-none-any.whl  # replace with your pinned, verified release wheel
       - run: |
           kev-exposure-check \
             --fetch \

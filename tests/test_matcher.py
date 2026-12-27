@@ -100,6 +100,8 @@ def test_bad_inputs_are_typed_errors(tmp_path):
 
 def test_cpe22_four_part_and_malformed_cyclonedx_and_size_cap(tmp_path, monkeypatch):
     assert inventory._cpe_identity("cpe:/a:acme_corp:widget_server") == ("acme corp", "widget server")
+    assert inventory._cpe_identity("cpe:/a:acme%20corp:foo%2Dbar") == ("acme corp", "foo-bar")
+    assert inventory._cpe_identity(r"cpe:2.3:a:acme\:labs:my\:tool:1.0:*:*:*:*:*:*:*") == ("acme:labs", "my:tool")
     assert inventory._cpe_identity("cpe:2.3:a:*:*:*:*") is None
     bad_cdx = tmp_path / "cdx.json"
     bad_cdx.write_text(json.dumps({"bomFormat": "CycloneDX", "components": "not-a-list"}))

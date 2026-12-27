@@ -75,7 +75,8 @@ def to_sarif(report: dict) -> str:
                     }
                 due = cve["dueDate"] or "-"
                 past = " (past due)" if cve.get("past_due") else ""
-                fp = hashlib.sha256(f"{asset['source']}\0{asset['asset']}\0{cve_id}".encode("utf-8")).hexdigest()[:16]
+                fp_src = f"{asset['source']}\0{asset['asset']}\0{asset['vendor']}\0{asset['product']}\0{asset['version']}\0{cve_id}"
+                fp = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:16]
                 results.append({
                     "ruleId": cve_id,
                     "level": level_map.get(ex["confidence"], "note"),
@@ -123,7 +124,10 @@ def to_sarif(report: dict) -> str:
 
 
 def _cell(text: str) -> str:
-    return str(text).replace("\r", " ").replace("\n", " ").replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|")
+    return (str(text).replace("\r", " ").replace("\n", " ")
+            .replace("<", "&lt;").replace(">", "&gt;")
+            .replace("[", "\\[").replace("]", "\\]")
+            .replace("|", "\\|"))
 
 
 def _code(text: str) -> str:
@@ -133,8 +137,8 @@ def _code(text: str) -> str:
 def to_markdown(report: dict) -> str:
     k, s = report["kev"], report["summary"]
     out = ["# KEV exposure report", "",
-           f"Catalog `{_code(k.get('catalogVersion'))}` released {k.get('dateReleased')} ({k.get('entries_read')} entries, "
-           f"SHA-256 `{k.get('sha256')}`, read from {k.get('source')}).", "",
+           f"Catalog `{_code(k.get('catalogVersion'))}` released {_cell(k.get('dateReleased'))} ({k.get('entries_read')} entries, "
+           f"SHA-256 `{_code(k.get('sha256'))}`, read from {_cell(k.get('source'))}).", "",
            "## Read this first", ""]
     out += [f"- {line}" for line in report["limits"]]
     out += ["", "## Summary", "",
@@ -159,8 +163,8 @@ def to_markdown(report: dict) -> str:
                        + (f" ({_cell(ex['note'])})" if ex["note"] else ""))
             out += ["", "  | CVE | Due | Ransomware | Name |", "  |---|---|---|---|"]
             for c in ex["cves"]:
-                out.append(f"  | {c['cveID']} | {c['dueDate'] or '-'}{' (past due)' if c.get('past_due') else ''} | "
-                           f"{c['knownRansomwareCampaignUse']} | {_cell(c['name'])} |")
+                out.append(f"  | {_cell(c['cveID'])} | {_cell(c['dueDate'] or '-')}{' (past due)' if c.get('past_due') else ''} | "
+                           f"{_cell(c['knownRansomwareCampaignUse'])} | {_cell(c['name'])} |")
             actions = sorted({c["requiredAction"] for c in ex["cves"] if c["requiredAction"]})
             if actions:
                 out += ["", f"  Required action (catalog): {_cell(actions[0])}"
