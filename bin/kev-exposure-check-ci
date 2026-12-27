@@ -1,0 +1,71 @@
+#!/bin/sh
+# Shared CI entrypoint for kev-exposure-check (GitHub Marketplace Action + GitLab CI/CD Component).
+# Exit codes: 0 clean (or fail-on-match=false), 1 matched, 2 usage, 3 input unreadable.
+set -eu
+
+here=$(cd -- "$(dirname -- "$0")/.." && pwd)
+pypath="${KEV_SRC_DIR:-$here/src}"
+: "${KEV_INVENTORY_PATH:?KEV_INVENTORY_PATH is required}"
+report="${KEV_REPORT_PATH:-kev-exposure-report.json}"
+
+set -- --inventory "$KEV_INVENTORY_PATH"
+if [ -n "${KEV_CATALOG_PATH:-}" ]; then
+  set -- "$@" --kev "$KEV_CATALOG_PATH"
+elif [ "${KEV_FETCH:-false}" = "true" ]; then
+  set -- "$@" --fetch
+else
+  printf 'error: set KEV_CATALOG_PATH (offline) or KEV_FETCH=true\n' >&2
+  exit 2
+fi
+if [ "${KEV_FUZZY:-false}" = "true" ]; then set -- "$@" --fuzzy; fi
+if [ -n "${KEV_ALIASES_PATH:-}" ]; then set -- "$@" --aliases "$KEV_ALIASES_PATH"; fi
+if [ -n "${KEV_AS_OF:-}" ]; then set -- "$@" --as-of "$KEV_AS_OF"; fi
+if [ "${KEV_FAIL_ON_MATCH:-true}" != "true" ]; then set -- "$@" --exit-zero; fi
+
+code=0
+PYTHONPATH="$pypath" python3 -m kev_exposure_check "$@" --format json --output "$report" || code=$?
+
+if [ -f "$report" ]; then
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    PYTHONPATH="$pypath" python3 -m kev_exposure_check "$@" --format markdown --exit-zero >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+  fi
+  if [ -n "${KEV_SARIF_PATH:-}" ]; then
+    python3 - "$report" "$KEV_SARIF_PATH" "$(basename -- "$KEV_INVENTORY_PATH")" <<'PYEOF'
+import json, sys
+from pathlib import Path
+rep = json.load(open(sys.argv[1], encoding="utf-8"))
+rules, results = {}, []
+for asset in rep.get("assets") or []:
+    src = str(asset.get("source") or sys.argv[3]).replace("\\", "/")
+    if not src or src.startswith("/") or ".." in src.split("/"):
+        src = sys.argv[3]
+    for exp in asset.get("exposures") or []:
+        conf = str(exp.get("confidence") or "EXACT")
+        for cve in exp.get("cves") or []:
+            cid = str(cve.get("cveID") or "KEV-MATCH")
+            lvl = "error" if (cve.get("knownRansomwareCampaignUse") == "Known" or cve.get("past_due") or conf == "EXACT") else "warning"
+            rules.setdefault(cid, {"id": cid, "name": cid, "shortDescription": {"text": str(cve.get("name") or cid)}, "defaultConfiguration": {"level": lvl}})
+            results.append({"ruleId": cid, "level": lvl, "message": {"text": f"{cid} ({conf}) matched {asset.get('product', '')}; due {cve.get('dueDate', 'unknown')}"}, "locations": [{"physicalLocation": {"artifactLocation": {"uri": src}}}]})
+sarif = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "kev-exposure-check", "version": str((rep.get("tool") or {}).get("version") or "0.1.0"), "rules": [rules[k] for k in sorted(rules)]}}, "results": results}]}
+out = Path(sys.argv[2])
+out.parent.mkdir(parents=True, exist_ok=True)
+out.write_text(json.dumps(sarif, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+PYEOF
+  fi
+fi
+
+out_file="${KEV_OUTPUT_FILE:-${GITHUB_OUTPUT:-}}"
+if [ -n "$out_file" ] && [ -f "$report" ]; then
+  python3 - "$report" "$out_file" <<'PYEOF'
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8")).get("summary") or {}
+flagged, cves = int(s.get("assets_flagged", 0)), int(s.get("distinct_cves", 0))
+result = "MATCHED" if flagged > 0 else "CLEAN"
+with open(sys.argv[2], "a", encoding="utf-8") as out:
+    out.write(f"result={result}\nassets_flagged={flagged}\ndistinct_cves={cves}\nreport_path={sys.argv[1]}\n")
+PYEOF
+elif [ -n "$out_file" ]; then
+  printf 'result=ERROR\nassets_flagged=0\ndistinct_cves=0\nreport_path=%s\n' "$report" >> "$out_file"
+fi
+
+exit "$code"
