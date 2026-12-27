@@ -285,3 +285,43 @@ def test_catch_all_tightened_cross_identity_confirmed_null_fields_and_csv_line_n
     c = hit["cves"][0]
     assert c["name"] == "" and c["dateAdded"] == "" and c["dueDate"] == ""
     assert c["knownRansomwareCampaignUse"] == "Unknown" and c["requiredAction"] == ""
+
+
+def test_alias_chains_and_loops_give_every_name_one_vendor():
+    chain = {"foo": "bar", "bar": "baz"}
+    assert {nz.norm_vendor(name, chain) for name in ("Foo", "Bar", "Baz")} == {"baz"}
+    loop = {"foo": "bar", "bar": "foo", "in": "foo"}
+    assert {nz.norm_vendor(name, loop) for name in ("Foo", "Bar", "In")} == {"bar"}
+    # a loop that runs through a built-in alias, a user override of one, and an alias to itself
+    assert {nz.norm_vendor(name, {"microsoft": "ms"}) for name in ("MS", "Microsoft", "MSFT")} == {"microsoft"}
+    assert nz.norm_vendor("Foo", {"foo": "ms", "ms": "acme"}) == "acme"
+    assert nz.norm_vendor("MS", {"ms": "ms"}) == "ms" and nz.norm_vendor("Microsoft", {"ms": "ms"}) == "microsoft"
+
+    _, entries = kev.parse(json.dumps({"vulnerabilities": [{"cveID": "CVE-2099-1", "vendorProject": "Bar", "product": "Box"}]}).encode())
+    (hit,) = matcher.match_asset(inventory.Asset("a", "Foo", "Box", "", "t"), matcher.Index(entries, chain))
+    assert hit["confidence"] == "EXACT"
+
+
+def test_fuzzy_matches_equal_words_but_not_a_name_already_decided():
+    def hits(product, vendor, *catalog, identities=(), fuzzy=True):
+        _, entries = kev.parse(json.dumps({"vulnerabilities": [
+            {"cveID": f"CVE-2099-{n}", "vendorProject": v, "product": p} for n, (v, p) in enumerate(catalog, 1)]}).encode())
+        asset = inventory.Asset("a", vendor, product, "", "t", identities=list(identities))
+        return [(m["confidence"], m["kev_vendor"]) for m in matcher.match_asset(asset, matcher.Index(entries), fuzzy)]
+
+    for spelling in ("Foo Bar", "Bar Foo", "The Bar of Foo"):
+        assert hits(spelling, "Acme", ("Acme", "Foo and Bar")) == [("FUZZY", "Acme")]
+        assert hits(spelling, "", ("Acme", "Foo and Bar")) == [("FUZZY", "Acme")]
+        assert hits(spelling, "Acme", ("Acme", "Foo and Bar"), fuzzy=False) == []
+    assert hits("The Server", "Acme", ("Acme", "Server")) == []  # one generic word is still never enough
+    # Vendor known through the CPE: the same-named product of another vendor stays out, with --fuzzy too.
+    assert hits("Foo Bar", "", ("Acme", "Foo Bar"), ("Other", "Foo Bar"), identities=[("Acme", "Foo Bar")]) == [("EXACT", "Acme")]
+
+
+def test_nested_components_that_are_not_a_list_are_recorded(tmp_path):
+    p = tmp_path / "b.cdx.json"
+    p.write_text(json.dumps({"bomFormat": "CycloneDX", "components": [
+        {"name": "outer", "components": {"name": "lost"}}, {"name": "fine", "components": []}, {"name": "none", "components": None}]}))
+    assets, skipped = inventory.read(str(p))
+    assert [a.product for a in assets] == ["outer", "fine", "none"]
+    assert len(skipped) == 1 and "component 1" in skipped[0]["reason"] and "not a list" in skipped[0]["reason"]

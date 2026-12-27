@@ -4,6 +4,7 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import re
 from urllib.parse import quote
 
 from . import __version__
@@ -18,6 +19,8 @@ LIMITS = [
     "This tool only reads the files you give it (and the official KEV feed if you pass --fetch). It scans no system.",
 ]
 
+SARIF_SCHEMA = "https://json.schemastore.org/sarif-2.1.0.json"
+
 
 def build(kev_meta: dict, kev_source: str, assets: list, skipped: list, results: list[list[dict]], fuzzy: bool,
           as_of: str | None, inventory_files: list[str]) -> dict:
@@ -25,7 +28,8 @@ def build(kev_meta: dict, kev_source: str, assets: list, skipped: list, results:
     counts = {"EXACT": 0, "PRODUCT_ONLY": 0, "FUZZY": 0}
     flagged = 0
     cve_ids: set[str] = set()
-    for idx, a in sorted(enumerate(assets), key=lambda t: (t[1].asset, t[1].vendor, t[1].product, t[1].version, t[0])):
+    for idx, a in sorted(enumerate(assets), key=lambda t: (t[1].asset, t[1].vendor, t[1].product, t[1].version,
+                                                              t[1].source, t[1].line or 0, t[0])):
         exposures = results[idx]
         if as_of:
             for ex in exposures:
@@ -37,7 +41,7 @@ def build(kev_meta: dict, kev_source: str, assets: list, skipped: list, results:
             counts[ex["confidence"]] += 1
             cve_ids.update(c["cveID"] for c in ex["cves"])
         rows.append({"asset": a.asset, "vendor": a.vendor, "product": a.product, "version": a.version,
-                     "source": a.source, "exposures": exposures})
+                     "source": a.source, "line": a.line, "exposures": exposures})
     return {
         "schema": "kev-exposure-report/v1",
         "tool": {"name": "kev-exposure-check", "version": __version__},
@@ -56,7 +60,10 @@ def to_json(report: dict) -> str:
 
 
 def to_sarif(report: dict) -> str:
-    """Render matched KEV exposures as deterministic SARIF 2.1.0 (no wall-clock time, no host paths)."""
+    """Render matched KEV exposures as deterministic SARIF 2.1.0 (no wall-clock time, no absolute host paths).
+
+    It carries every property GitHub code scanning requires. A CSV match points at its line; JSON inventories give no
+    line numbers, so their matches point at line 1."""
     level_map = {"EXACT": "error", "PRODUCT_ONLY": "warning", "FUZZY": "note"}
     rules_by_id: dict[str, dict] = {}
     results: list[dict] = []
@@ -69,11 +76,16 @@ def to_sarif(report: dict) -> str:
                         "id": cve_id,
                         "name": cve_id,
                         "shortDescription": {"text": cve["name"] or cve_id},
+                        "fullDescription": {"text": f"{cve_id} is in the CISA Known Exploited Vulnerabilities catalog"
+                                                    + (f": {cve['name']}" if cve["name"] else "") + "."},
+                        "help": {"text": (f"Catalog required action: {cve['requiredAction']} " if cve["requiredAction"] else "")
+                                         + LIMITS[0]},
                         "properties": {
                             "knownRansomwareCampaignUse": cve["knownRansomwareCampaignUse"],
                         },
                     }
                 due = cve["dueDate"] or "-"
+                line = asset["line"] or 1
                 past = " (past due)" if cve.get("past_due") else ""
                 fp_src = f"{asset['source']}\0{asset['asset']}\0{asset['vendor']}\0{asset['product']}\0{asset['version']}\0{cve_id}"
                 fp = hashlib.sha256(fp_src.encode("utf-8")).hexdigest()[:16]
@@ -86,7 +98,8 @@ def to_sarif(report: dict) -> str:
                     },
                     "locations": [{
                         "physicalLocation": {
-                            "artifactLocation": {"uri": quote(asset["source"], safe="")},
+                            "artifactLocation": {"uri": quote(asset["source"], safe="/")},
+                            "region": {"startLine": line, "startColumn": 1, "endLine": line, "endColumn": 2},
                         }
                     }],
                     "partialFingerprints": {
@@ -101,6 +114,7 @@ def to_sarif(report: dict) -> str:
                     },
                 })
     sarif = {
+        "$schema": SARIF_SCHEMA,
         "version": "2.1.0",
         "runs": [{
             "tool": {
@@ -123,15 +137,19 @@ def to_sarif(report: dict) -> str:
     return json.dumps(sarif, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u2028\u2029]")
+_MARKUP = re.compile(r"[\\`*\[\]|]")
+
+
 def _cell(text: str) -> str:
-    return (str(text).replace("\r", " ").replace("\n", " ")
-            .replace("<", "&lt;").replace(">", "&gt;")
-            .replace("[", "\\[").replace("]", "\\]")
-            .replace("|", "\\|"))
+    """Report text as inert Markdown: control characters become spaces, and every character that could start markup,
+    the backslash included, is escaped in one pass so that input cannot cancel an escape."""
+    s = _CONTROL.sub(" ", str(text)).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+    return _MARKUP.sub(lambda m: "\\" + m.group(), s)
 
 
 def _code(text: str) -> str:
-    return str(text).replace("\r", " ").replace("\n", " ").replace("<", "&lt;").replace(">", "&gt;").replace("`", "'")
+    return _CONTROL.sub(" ", str(text)).replace("<", "&lt;").replace(">", "&gt;").replace("`", "'")
 
 
 def to_markdown(report: dict) -> str:
@@ -159,7 +177,7 @@ def to_markdown(report: dict) -> str:
         for ex in a["exposures"]:
             ransom = " ransomware use: known;" if ex["ransomware_known"] else ""
             out.append(f"- **{ex['confidence']}** {_cell(ex['kev_vendor'])} / {_cell(ex['kev_product'])}: "
-                       f"{ex['cve_count']} CVE(s);{ransom} earliest due {ex['earliest_due_date'] or '-'}"
+                       f"{ex['cve_count']} CVE(s);{ransom} earliest due {_cell(ex['earliest_due_date'] or '-')}"
                        + (f" ({_cell(ex['note'])})" if ex["note"] else ""))
             out += ["", "  | CVE | Due | Ransomware | Name |", "  |---|---|---|---|"]
             for c in ex["cves"]:

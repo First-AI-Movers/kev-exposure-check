@@ -35,21 +35,29 @@ kev-exposure-check --fetch --save-kev kev.json -i assets.csv --as-of 2026-12-24
 | JSON | a list of objects with those keys, or `{"assets": [...]}` |
 | CycloneDX JSON | `components[]` (nested too): `name`, `version`, `supplier.name` (else `group`, else `publisher`), and `cpe` (the CPE vendor/product is tried as a second identity) |
 
-A row without a product is skipped and listed in the JSON report under `inventory.skipped_rows`. Only blank CSV lines and
+A row without a product is skipped and listed in the JSON report under `inventory.skipped_rows`, and so is a component whose nested
+`components` is not a list. Only blank CSV lines and
 CycloneDX components that are not JSON objects are ignored without a record.
+
+### Paths and SARIF
+
+Reports name an inventory by the path you typed when that is relative and stays below the current folder; any other path is cut to
+the file name, so no absolute host path is written. For code scanning, run the tool from the repository root with relative paths.
+SARIF has one result per asset and CVE. A CSV match points at its line in the file; JSON gives no line numbers, so those point at line 1.
 
 ## How matching works
 
 Names are normalized the same way on both sides: Unicode-preserving, accent-folded, lower-cased, `&` read as "and", `+` as "plus", punctuation removed.
 A vendor also loses legal and filler words (Inc, Corporation, Ltd, GmbH, Software, Foundation, Systems, Technologies, Group, ...).
 A small built-in vendor alias table covers a few spellings; add your own with `--aliases aliases.json`
-(`{"your spelling": "catalog spelling"}`).
+(`{"your spelling": "catalog spelling"}`). Aliases are followed to the end of a chain, and names that alias to each other count as
+one vendor.
 
 | Tag | Meaning | On by default |
 |---|---|---|
 | `EXACT` | vendor and product both equal after normalization | yes |
 | `PRODUCT_ONLY` | product equal; the inventory has no vendor, or a different one (the note says which) | yes |
-| `FUZZY` | one product name's tokens contain the other's (a lone short or generic word never counts), or the catalog lists that vendor under a catch-all product such as "Multiple Products" (a vendor-level hit) | no, `--fuzzy` |
+| `FUZZY` | one product name's words contain the other's, or are the same words in another order or without "and", "the", "of", "for" (a lone short or generic word never counts), or the catalog lists that vendor under a catch-all product such as "Multiple Products" (a vendor-level hit) | no, `--fuzzy` |
 
 When the vendor is known and an `EXACT` match exists, a same-named product of another vendor is not reported. Per asset, each
 catalog vendor/product pair is reported once with its best tag and all its CVEs, with the KEV `dueDate`,

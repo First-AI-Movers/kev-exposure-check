@@ -4,9 +4,9 @@ from __future__ import annotations
 import csv
 import io
 import json
-import os
 import re
 from dataclasses import dataclass, field
+from pathlib import PurePath
 from urllib.parse import unquote
 
 MAX_BYTES = 100 * 1024 * 1024
@@ -27,9 +27,17 @@ class Asset:
     version: str
     source: str
     identities: list[tuple[str, str]] = field(default_factory=list)  # extra (vendor, product), e.g. from a CPE
+    line: int | None = None  # the CSV line the row ends on; JSON gives no line numbers
 
     def all_identities(self) -> list[tuple[str, str]]:
         return [(self.vendor, self.product)] + list(self.identities)
+
+
+def label(path: str) -> str:
+    """How reports name a file: the path as typed when it stays below the current folder, else only the file name,
+    so that no absolute host path is written."""
+    p = PurePath(path)
+    return p.name if p.anchor or p.drive or ".." in p.parts else p.as_posix()
 
 
 def _first(row: dict, keys) -> str:
@@ -40,13 +48,13 @@ def _first(row: dict, keys) -> str:
     return ""
 
 
-def _from_row(row: dict, source: str, ordinal: int) -> Asset | None:
+def _from_row(row: dict, source: str, ordinal: int, line: int | None = None) -> Asset | None:
     row = {str(k).strip().lower(): v for k, v in row.items() if k is not None}
     product = _first(row, PRODUCT_KEYS)
     if not product:
         return None
     asset = _first(row, ASSET_KEYS) or f"{source}#{ordinal}"
-    return Asset(asset, _first(row, VENDOR_KEYS), product, _first(row, ("version",)), source)
+    return Asset(asset, _first(row, VENDOR_KEYS), product, _first(row, ("version",)), source, line=line)
 
 
 def _cpe_identity(cpe: str) -> tuple[str, str] | None:
@@ -92,19 +100,23 @@ def _walk_components(components, source: str, out: list[Asset], skipped: list[di
             out.append(a)
         else:
             skipped.append({"source": source, "line": None, "reason": f"component {counter[0]} has no name or cpe"})
-        if isinstance(comp.get("components"), list):
+        nested = comp.get("components")
+        if nested is not None and not isinstance(nested, list):
+            skipped.append({"source": source, "line": None,
+                            "reason": f"component {counter[0]} has nested 'components' that are not a list; they were not read"})
+        elif nested:
             if len(counter) == 1:
                 counter.append(1)
             counter[1] += 1
             try:
-                _walk_components(comp.get("components"), source, out, skipped, counter)
+                _walk_components(nested, source, out, skipped, counter)
             finally:
                 counter[1] -= 1
 
 
 def read(path: str) -> tuple[list[Asset], list[dict]]:
     """Return (assets, skipped). Skipped rows are reported, never silently dropped."""
-    source = os.path.basename(path)
+    source = label(path)
     try:
         with open(path, "rb") as fh:
             raw = fh.read(MAX_BYTES + 1)
@@ -131,7 +143,7 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
                 line_no = reader.line_num
                 if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
                     continue
-                a = _from_row(row, source, line_no)
+                a = _from_row(row, source, line_no, line_no)
                 if a is None:
                     skipped.append({"source": source, "line": line_no, "reason": "no product column value"})
                 else:

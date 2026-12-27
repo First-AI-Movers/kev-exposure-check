@@ -260,7 +260,8 @@ def test_adoption_examples_exist_and_keep_url_policy():
     adoption = pathlib.Path(__file__).resolve().parents[1] / "examples" / "adoption.md"
     text = adoption.read_text(encoding="utf-8")
     assert "SARIF" in text and "pre-commit" in text and "docker run" in text
-    assert "pip install dist/kev_exposure_check-1.0.0-py3-none-any.whl" in text and "pip install ." not in text
+    # The name is not registered on a package index, so no example may install it by name.
+    assert "pip install kev" not in text and "pip install ./.kev-exposure-check" in text and "ref: FULL_40_CHARACTER_COMMIT_SHA" in text
     assert "fetching the official CISA KEV feed" in text
     assert "https://www.cisa.gov/" in text
 
@@ -420,3 +421,74 @@ def test_user_alias_precedence_target_canonicalization_and_atomic_write_guards(t
     assert cli.main(["--kev", str(kev_file), "-i", str(inv2), "--aliases", str(al2), "--format", "json"]) == 1
     doc2 = json.loads(capsys.readouterr().out)
     assert [(e["confidence"], e["kev_vendor"]) for e in doc2["assets"][0]["exposures"]] == [("EXACT", "Microsoft")]
+
+
+def _kev(path, *entries):
+    path.write_text(json.dumps({"vulnerabilities": [dict({"cveID": f"CVE-2099-{n}"}, **e) for n, e in enumerate(entries, 1)]}))
+    return str(path)
+
+
+def test_markdown_escape_cannot_be_cancelled_by_input(tmp_path, capsys):
+    hostile = "\\[click\\](https://evil.example) `*x*` &#x5b; \x1b[31m"
+    kev_file = _kev(tmp_path / "k.json", {"vendorProject": "Acme", "product": "Box", "vulnerabilityName": hostile})
+    inv = tmp_path / "i.json"
+    inv.write_text(json.dumps([{"asset": hostile, "vendor": "Acme", "product": "Box"}]))
+    assert cli.main(["--kev", kev_file, "-i", str(inv)]) == 1
+    md = capsys.readouterr().out
+    assert "\x1b" not in md
+    lines = [line for line in md.splitlines() if "click" in line]
+    assert len(lines) == 2  # the heading and the table row
+    for line in lines:
+        shown = line.split("CVE-2099-1 |")[-1]
+        for i, ch in enumerate(shown):
+            if ch in "[]`*":  # an odd run of backslashes in front means the character itself is escaped
+                assert (len(shown[:i]) - len(shown[:i].rstrip("\\"))) % 2 == 1, (i, shown)
+        assert "&amp;#x5b;" in shown
+
+
+def test_sarif_has_every_property_github_code_scanning_requires(tmp_path, capsys):
+    kev_file = _kev(tmp_path / "k.json",
+                    {"vendorProject": "Acme", "product": "Box", "vulnerabilityName": "Box flaw", "requiredAction": "Patch it."},
+                    {"vendorProject": "Acme", "product": "Box"})
+    csv_inv, json_inv = tmp_path / "a.csv", tmp_path / "b.json"
+    csv_inv.write_text("asset,vendor,product\nh0,Other,None\nh1,Acme,Box\n")
+    json_inv.write_text(json.dumps([{"asset": "h2", "vendor": "Acme", "product": "Box"}]))
+    assert cli.main(["--kev", kev_file, "-i", str(csv_inv), "-i", str(json_inv), "--format", "sarif"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["$schema"].endswith("sarif-2.1.0.json") and doc["version"] == "2.1.0"
+    rules = doc["runs"][0]["tool"]["driver"]["rules"]
+    assert len(rules) == 2
+    for rule in rules:
+        assert rule["id"] and all(rule[key]["text"] for key in ("shortDescription", "fullDescription", "help"))
+    assert "Patch it." in rules[0]["help"]["text"] and "no version ranges" in rules[1]["help"]["text"]
+    results = doc["runs"][0]["results"]
+    lines = {}
+    for result in results:
+        place = result["locations"][0]["physicalLocation"]
+        assert result["message"]["text"] and result["partialFingerprints"]["primaryLocationLineHash"]
+        assert set(place["region"]) == {"startLine", "startColumn", "endLine", "endColumn"}
+        lines[place["artifactLocation"]["uri"]] = place["region"]["startLine"]
+    assert lines == {"a.csv": 3, "b.json": 1}
+    assert len({r["partialFingerprints"]["primaryLocationLineHash"] for r in results}) == len(results) == 4
+
+
+def test_same_named_inventories_stay_apart_and_no_absolute_path_is_written(tmp_path, capsys, monkeypatch):
+    kev_file = _kev(tmp_path / "k.json", {"vendorProject": "Acme", "product": "Box"})
+    for name in ("one", "two dir"):
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "inv.csv").write_text("asset,vendor,product\nh1,Acme,Box\n")
+    monkeypatch.chdir(tmp_path)
+
+    def places(*inventories):
+        argv = [part for path in inventories for part in ("-i", path)]
+        assert cli.main(["--kev", kev_file, *argv, "--format", "sarif"]) == 1
+        out = capsys.readouterr().out
+        assert str(tmp_path) not in out
+        return [(r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"], r["partialFingerprints"]["primaryLocationLineHash"])
+                for r in json.loads(out)["runs"][0]["results"]]
+
+    pair = places("./one/inv.csv", "two dir/inv.csv")
+    assert [uri for uri, _ in pair] == ["one/inv.csv", "two%20dir/inv.csv"] and len({fp for _, fp in pair}) == 2
+    assert pair == places("two dir/inv.csv", "one/inv.csv")
+    assert [uri for uri, _ in places(str(tmp_path / "one" / "inv.csv"))] == ["inv.csv"]
+    assert [uri for uri, _ in places("one/../one/inv.csv")] == ["inv.csv"]

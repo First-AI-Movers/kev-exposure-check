@@ -95,13 +95,13 @@ def match_asset(asset, index: Index, fuzzy: bool = False) -> list[dict]:
             for g in index.by_vendor.get(nv, ()):
                 if g.catch_all:
                     offer(g, FUZZY, f"catalog lists this vendor under catch-all product '{g.product}'; vendor-level hit")
-                elif nz.related_by_containment(ptoks, g.tokens, True):
+                elif g.np != npd and nz.related_by_containment(ptoks, g.tokens, True):
                     offer(g, FUZZY, "product names share tokens by containment")
         else:
             seen: set[int] = set()
             for t in sorted(ptoks):
                 for g in index.by_token.get(t, ()):
-                    if id(g) in seen or g.catch_all:
+                    if id(g) in seen or g.catch_all or g.np == npd:  # an equal name was decided above
                         continue
                     seen.add(id(g))
                     if nz.related_by_containment(ptoks, g.tokens, False):

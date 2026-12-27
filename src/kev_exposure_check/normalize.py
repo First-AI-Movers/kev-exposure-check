@@ -63,14 +63,14 @@ def norm_vendor_base(text) -> str:
 
 def norm_vendor(text, aliases: dict[str, str] | None = None) -> str:
     out = norm_vendor_base(text)
-    # User-supplied aliases take precedence over built-in aliases so e.g. {"MS": "Acme"}
-    # does not rewrite the key to "microsoft" or clobber "Microsoft". If the user's target
-    # itself is a built-in alias (e.g. {"Foo": "MS"}) and not overridden by the user,
-    # canonicalize it so it matches catalog entries.
-    if aliases and out in aliases:
-        target = aliases[out]
-        return target if target in aliases else BUILTIN_VENDOR_ALIASES.get(target, target)
-    return BUILTIN_VENDOR_ALIASES.get(out, out)
+    # Follow aliases to the end of their chain, so {"Foo": "Bar", "Bar": "Baz"} gives "baz" for all three names.
+    # At each step a user alias wins over a built-in one. Names that alias to each other in a loop are one vendor;
+    # the alphabetically first name of the loop stands for it, whichever name the walk started from.
+    walked: list[str] = []
+    while out not in walked:
+        walked.append(out)
+        out = aliases[out] if aliases and out in aliases else BUILTIN_VENDOR_ALIASES.get(out, out)
+    return min(walked[walked.index(out):])
 
 
 def product_tokens(norm: str) -> frozenset[str]:
@@ -83,8 +83,10 @@ def is_catch_all(norm_prod: str) -> bool:
 
 
 def related_by_containment(a: frozenset[str], b: frozenset[str], vendor_known: bool) -> bool:
-    """FUZZY rule: one product's tokens contain the other's. A lone generic, short or numeric token never counts."""
-    if not a or not b or a == b:
+    """FUZZY rule: one product's tokens contain, or equal, the other's. A lone generic, short or numeric token never counts.
+
+    Equal token sets are two spellings of one name ('Foo Bar', 'Foo and Bar', 'Bar Foo'); equal names never get here."""
+    if not a or not b:
         return False
     small, large = (a, b) if len(a) <= len(b) else (b, a)
     if not small <= large:

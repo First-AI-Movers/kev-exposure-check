@@ -126,7 +126,7 @@ def main(argv: list[str] | None = None) -> int:
     assets = matchable_assets
     index = matcher.Index(entries, aliases)
     results = [matcher.match_asset(a, index, args.fuzzy) for a in assets]
-    files = [p.replace("\\", "/").rsplit("/", 1)[-1] for p in args.inventory]
+    files = [inventory.label(p) for p in args.inventory]
     rep = report.build(meta, "fetch" if args.fetch else "file", assets, skipped, results, args.fuzzy, as_of, files)
     try:
         if args.format == "json":

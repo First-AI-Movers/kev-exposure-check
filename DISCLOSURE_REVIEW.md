@@ -20,7 +20,7 @@ three or more digits); credentials (`ghp_`, `github_pat_`, `xox[bp]-`, `AKIA`, `
 | Email addresses | 0 | none to fix. `pyproject.toml` carries a company name only, no address |
 | Personal names | 0 | none to fix |
 | Company and brand | 3 lines (`pyproject.toml` author, `NOTICE`, README licence section) | **intended**: the licence holder "Hernani Holding B.V." and the brand "First AI Movers" appear only as the copyright holder, as the licence needs |
-| False positives | 6 lines | the word "cell" inside the helper `_cell` in `report.py`; not a node name |
+| False positives | the word "cell" in 3 files | the helper `_cell` in `report.py`, and table-cell wording in two test files; not a node name |
 
 Other checks:
 

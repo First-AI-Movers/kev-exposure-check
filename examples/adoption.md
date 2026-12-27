@@ -25,7 +25,15 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - run: python -m pip install dist/kev_exposure_check-1.0.0-py3-none-any.whl  # replace with your pinned, verified release wheel
+      # The tool itself, from this repository at a commit you have reviewed. It is not on a package index:
+      # never install the bare name, because somebody else could register it.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: OWNER/kev-exposure-check # the owner of this repository
+          ref: FULL_40_CHARACTER_COMMIT_SHA
+          path: .kev-exposure-check
+          persist-credentials: false
+      - run: python -m pip install ./.kev-exposure-check
       - run: |
           kev-exposure-check \
             --fetch \
