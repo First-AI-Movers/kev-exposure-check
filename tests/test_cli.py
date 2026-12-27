@@ -156,3 +156,106 @@ def test_sarif_output_is_valid_and_deterministic(capsys):
     levels = {r["properties"]["confidence"]: r["level"] for r in run_obj["results"]}
     assert levels["EXACT"] == "error"
     assert all(r["level"] in ("error", "warning", "note") for r in run_obj["results"])
+
+
+def test_scale_1000_assets_against_500_kev_entries_deterministic(tmp_path):
+    kev_entries = [
+        {
+            "cveID": f"CVE-2099-{i:04d}",
+            "vendorProject": f"Vendor{i % 50}",
+            "product": f"Product{i}",
+            "vulnerabilityName": f"Synthetic Vuln {i}",
+            "dateAdded": "2099-01-01",
+            "dueDate": "2099-02-01" if i % 2 == 0 else "2099-03-01",
+            "knownRansomwareCampaignUse": "Known" if i % 5 == 0 else "Unknown",
+            "requiredAction": "Apply vendor patch",
+        }
+        for i in range(500)
+    ]
+    kev_file = tmp_path / "kev_500.json"
+    kev_file.write_text(json.dumps({
+        "title": "Synthetic KEV",
+        "catalogVersion": "2099.05.01",
+        "dateReleased": "2099-05-01T00:00:00Z",
+        "count": len(kev_entries),
+        "vulnerabilities": kev_entries,
+    }), encoding="utf-8")
+
+    csv_lines = ["asset,vendor,product,version"]
+    for i in range(1000):
+        csv_lines.append(f"host-{i:04d},Vendor{i % 50},Product{i},1.0.0")
+    inv_file = tmp_path / "inv_1000.csv"
+    inv_file.write_text("\r\n".join(csv_lines) + "\r\n", encoding="utf-8")
+
+    code1 = cli.main(["--kev", str(kev_file), "-i", str(inv_file), "--format", "json", "--as-of", "2099-02-15",
+                      "-o", str(tmp_path / "out1.json")])
+    code2 = cli.main(["--kev", str(kev_file), "-i", str(inv_file), "--format", "json", "--as-of", "2099-02-15",
+                      "-o", str(tmp_path / "out2.json")])
+    assert code1 == 1 and code2 == 1
+    out1 = (tmp_path / "out1.json").read_text(encoding="utf-8")
+    assert out1 == (tmp_path / "out2.json").read_text(encoding="utf-8")
+    doc = json.loads(out1)
+    assert doc["summary"]["assets_total"] == 1000
+    assert doc["summary"]["assets_flagged"] == 500
+    assert doc["summary"]["exposures_by_confidence"]["EXACT"] == 500
+    assert doc["summary"]["distinct_cves"] == 500
+
+
+def test_as_of_exact_boundary_and_empty_due_date(tmp_path, capsys):
+    kev_file = tmp_path / "k.json"
+    kev_file.write_text(json.dumps({
+        "vulnerabilities": [
+            {"cveID": "CVE-2099-1001", "vendorProject": "Acme", "product": "One", "dueDate": "2099-02-01"},
+            {"cveID": "CVE-2099-1002", "vendorProject": "Acme", "product": "Two", "dueDate": "2099-02-02"},
+            {"cveID": "CVE-2099-1003", "vendorProject": "Acme", "product": "Three", "dueDate": ""},
+        ]
+    }))
+    inv = tmp_path / "i.json"
+    inv.write_text(json.dumps([
+        {"asset": "a1", "vendor": "Acme", "product": "One"},
+        {"asset": "a2", "vendor": "Acme", "product": "Two"},
+        {"asset": "a3", "vendor": "Acme", "product": "Three"},
+    ]))
+    assert cli.main(["--kev", str(kev_file), "-i", str(inv), "--as-of", "2099-02-02", "--format", "json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    flags = {c["cveID"]: c["past_due"] for a in doc["assets"] for e in a["exposures"] for c in e["cves"]}
+    assert flags == {"CVE-2099-1001": True, "CVE-2099-1002": False, "CVE-2099-1003": False}
+
+
+def test_sarif_rules_cover_all_results_and_fuzzy_adds_notes(capsys):
+    code, cap = run(capsys, "--format", "sarif", "--fuzzy")
+    assert code == 1
+    sarif = json.loads(cap.out)
+    run_obj = sarif["runs"][0]
+    rules = run_obj["tool"]["driver"]["rules"]
+    rule_ids = [r["id"] for r in rules]
+    assert rule_ids == sorted(rule_ids)
+    assert all(res["ruleId"] in rule_ids for res in run_obj["results"])
+    assert any(res["level"] == "note" and res["properties"]["confidence"] == "FUZZY" for res in run_obj["results"])
+    assert any(res["level"] == "warning" and res["properties"]["confidence"] == "PRODUCT_ONLY" for res in run_obj["results"])
+    assert any(res["level"] == "error" and res["properties"]["confidence"] == "EXACT" for res in run_obj["results"])
+
+
+@pytest.mark.parametrize("bad_alias_content", ["{bad json", "[]", '{"a": 123}', '{"  ": "x"}'])
+def test_aliases_negative_cases(tmp_path, capsys, bad_alias_content):
+    al = tmp_path / "al.json"
+    al.write_text(bad_alias_content, encoding="utf-8")
+    assert cli.main(BASE + ["--aliases", str(al)]) == 3
+    assert "aliases file" in capsys.readouterr().err
+
+
+def test_missing_alias_broken_symlink_and_directory_input(tmp_path, capsys):
+    assert cli.main(BASE + ["--aliases", str(tmp_path / "missing-alias.json")]) == 3
+    broken = tmp_path / "broken.csv"
+    broken.symlink_to(tmp_path / "nonexistent.csv")
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(broken)]) == 3
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(tmp_path)]) == 3
+    assert cli.main(["--kev", str(tmp_path), "-i", str(FIX / "inventory.csv")]) == 3
+    capsys.readouterr()
+
+
+def test_adoption_examples_exist_and_keep_url_policy():
+    adoption = pathlib.Path(__file__).resolve().parents[1] / "examples" / "adoption.md"
+    text = adoption.read_text(encoding="utf-8")
+    assert "SARIF" in text and "pre-commit" in text and "docker run" in text
+    assert "https://www.cisa.gov/" in text
