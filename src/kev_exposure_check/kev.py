@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import urllib.request
 
@@ -15,11 +16,13 @@ class KevError(Exception):
 
 
 def fetch_official(timeout: float = 60.0) -> bytes:
+    if not OFFICIAL_URL.startswith("https://"):
+        raise KevError("refusing non-HTTPS KEV feed URL")
     req = urllib.request.Request(OFFICIAL_URL, headers={"User-Agent": "kev-exposure-check"})
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:  # noqa: S310 (fixed https URL)
             data = resp.read(MAX_BYTES + 1)
-    except OSError as exc:
+    except (OSError, http.client.HTTPException) as exc:
         raise KevError(f"could not fetch the official KEV feed: {exc}") from exc
     if len(data) > MAX_BYTES:
         raise KevError("KEV feed larger than the 50 MiB safety cap")
@@ -48,7 +51,7 @@ def parse(data: bytes) -> tuple[dict, list[dict]]:
         raise KevError("KEV catalog has no 'vulnerabilities' list")
     entries = []
     for i, v in enumerate(vulns):
-        if not isinstance(v, dict) or any(not isinstance(v.get(k), str) or not v.get(k) for k in REQUIRED):
+        if not isinstance(v, dict) or any(not isinstance(v.get(k), str) or not v.get(k).strip() for k in REQUIRED):
             raise KevError(f"KEV entry {i} lacks cveID, vendorProject or product")
         entries.append(v)
     meta = {

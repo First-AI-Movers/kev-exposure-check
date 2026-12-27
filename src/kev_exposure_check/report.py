@@ -17,8 +17,8 @@ LIMITS = [
 ]
 
 
-def build(kev_meta: dict, kev_source: str, assets: list, skipped: list, results: dict, fuzzy: bool, as_of: str | None,
-          inventory_files: list[str]) -> dict:
+def build(kev_meta: dict, kev_source: str, assets: list, skipped: list, results: list[list[dict]], fuzzy: bool,
+          as_of: str | None, inventory_files: list[str]) -> dict:
     rows = []
     counts = {"EXACT": 0, "PRODUCT_ONLY": 0, "FUZZY": 0}
     flagged = 0
@@ -53,14 +53,81 @@ def to_json(report: dict) -> str:
     return json.dumps(report, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def to_sarif(report: dict) -> str:
+    """Render matched KEV exposures as deterministic SARIF 2.1.0 (no wall-clock time, no host paths)."""
+    level_map = {"EXACT": "error", "PRODUCT_ONLY": "warning", "FUZZY": "note"}
+    rules_by_id: dict[str, dict] = {}
+    results: list[dict] = []
+    for asset in report["assets"]:
+        for ex in asset["exposures"]:
+            for cve in ex["cves"]:
+                cve_id = cve["cveID"]
+                if cve_id not in rules_by_id:
+                    rules_by_id[cve_id] = {
+                        "id": cve_id,
+                        "name": cve_id,
+                        "shortDescription": {"text": cve["name"] or cve_id},
+                        "properties": {
+                            "knownRansomwareCampaignUse": cve["knownRansomwareCampaignUse"],
+                        },
+                    }
+                due = cve["dueDate"] or "-"
+                past = " (past due)" if cve.get("past_due") else ""
+                results.append({
+                    "ruleId": cve_id,
+                    "level": level_map.get(ex["confidence"], "note"),
+                    "message": {
+                        "text": (f"{asset['asset']} matched {ex['kev_vendor']} / {ex['kev_product']} "
+                                 f"({ex['confidence']}, due {due}{past})"),
+                    },
+                    "locations": [{
+                        "physicalLocation": {
+                            "artifactLocation": {"uri": asset["source"]},
+                        }
+                    }],
+                    "properties": {
+                        "asset": asset["asset"],
+                        "confidence": ex["confidence"],
+                        "dueDate": cve["dueDate"],
+                        "pastDue": bool(cve.get("past_due")),
+                        "ransomwareKnown": ex["ransomware_known"],
+                    },
+                })
+    sarif = {
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "kev-exposure-check",
+                    "version": __version__,
+                    "rules": [rules_by_id[k] for k in sorted(rules_by_id)],
+                }
+            },
+            "results": results,
+            "properties": {
+                "schema": report["schema"],
+                "catalogVersion": report["kev"].get("catalogVersion"),
+                "catalogSha256": report["kev"].get("sha256"),
+                "asOf": report["options"].get("as_of"),
+                "fuzzy": report["options"]["fuzzy"],
+            },
+        }],
+    }
+    return json.dumps(sarif, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
 def _cell(text: str) -> str:
     return str(text).replace("|", "\\|").replace("\n", " ")
+
+
+def _code(text: str) -> str:
+    return str(text).replace("`", "'").replace("\n", " ")
 
 
 def to_markdown(report: dict) -> str:
     k, s = report["kev"], report["summary"]
     out = ["# KEV exposure report", "",
-           f"Catalog `{k.get('catalogVersion')}` released {k.get('dateReleased')} ({k.get('entries_read')} entries, "
+           f"Catalog `{_code(k.get('catalogVersion'))}` released {k.get('dateReleased')} ({k.get('entries_read')} entries, "
            f"SHA-256 `{k.get('sha256')}`, read from {k.get('source')}).", "",
            "## Read this first", ""]
     out += [f"- {line}" for line in report["limits"]]
@@ -68,6 +135,8 @@ def to_markdown(report: dict) -> str:
             f"- Assets: {s['assets_total']}; flagged: {s['assets_flagged']}; distinct CVEs: {s['distinct_cves']}",
             "- Exposures by confidence: " + ", ".join(f"{t} {n}" for t, n in s["exposures_by_confidence"].items()),
             f"- Fuzzy matching: {'on' if report['options']['fuzzy'] else 'off'}"]
+    if report["options"].get("as_of"):
+        out.append(f"- As-of date: {report['options']['as_of']}")
     sk = report["inventory"]["skipped_rows"]
     if sk:
         out.append(f"- Skipped inventory rows: {len(sk)} (listed in the JSON report)")
@@ -76,7 +145,7 @@ def to_markdown(report: dict) -> str:
         out += ["", "## Flagged assets", ""]
     for a in flagged:
         out += [f"### {_cell(a['asset'])}", "",
-                f"Inventory: vendor `{a['vendor'] or '-'}`, product `{a['product']}`, version `{a['version'] or '-'}`", ""]
+                f"Inventory: vendor `{_code(a['vendor'] or '-')}`, product `{_code(a['product'])}`, version `{_code(a['version'] or '-')}`", ""]
         for ex in a["exposures"]:
             ransom = " ransomware use: known;" if ex["ransomware_known"] else ""
             out.append(f"- **{ex['confidence']}** {_cell(ex['kev_vendor'])} / {_cell(ex['kev_product'])}: "

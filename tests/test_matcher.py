@@ -96,3 +96,27 @@ def test_bad_inputs_are_typed_errors(tmp_path):
     with pytest.raises(kev.KevError):
         kev.parse(b"[]")
     assert json.loads((FIX / "kev_mini.json").read_text())["count"] == 12
+
+
+def test_cpe22_four_part_and_malformed_cyclonedx_and_size_cap(tmp_path, monkeypatch):
+    assert inventory._cpe_identity("cpe:/a:acme_corp:widget_server") == ("acme corp", "widget server")
+    assert inventory._cpe_identity("cpe:2.3:a:*:*:*:*") is None
+    bad_cdx = tmp_path / "cdx.json"
+    bad_cdx.write_text(json.dumps({"bomFormat": "CycloneDX", "components": "not-a-list"}))
+    with pytest.raises(inventory.InventoryError, match="must be a list"):
+        inventory.read(str(bad_cdx))
+    monkeypatch.setattr(inventory, "MAX_BYTES", 5)
+    with pytest.raises(inventory.InventoryError, match="safety cap"):
+        inventory.read(str(bad_cdx))
+
+
+def test_fetch_handles_http_exception(monkeypatch):
+    import http.client
+    import urllib.request
+
+    def boom(*a, **k):
+        raise http.client.IncompleteRead(b"partial")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    with pytest.raises(kev.KevError, match="could not fetch"):
+        kev.fetch_official()

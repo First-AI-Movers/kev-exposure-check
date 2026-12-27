@@ -51,7 +51,7 @@ def _cpe_identity(cpe: str) -> tuple[str, str] | None:
     parts = cpe.split(":")
     if len(parts) >= 5 and parts[0] == "cpe" and parts[1] == "2.3":
         vendor, product = parts[3], parts[4]
-    elif len(parts) >= 5 and parts[0] == "cpe" and parts[1].startswith("/"):
+    elif len(parts) >= 4 and parts[0] == "cpe" and parts[1].startswith("/"):
         vendor, product = parts[2], parts[3]
     else:
         return None
@@ -61,7 +61,9 @@ def _cpe_identity(cpe: str) -> tuple[str, str] | None:
 
 
 def _walk_components(components, source: str, out: list[Asset], skipped: list[dict], counter: list[int]) -> None:
-    for comp in components or []:
+    if not isinstance(components, list):
+        return
+    for comp in components:
         if not isinstance(comp, dict):
             continue
         counter[0] += 1
@@ -86,13 +88,12 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
     """Return (assets, skipped). Skipped rows are reported, never silently dropped."""
     source = os.path.basename(path)
     try:
-        size = os.path.getsize(path)
-        if size > MAX_BYTES:
-            raise InventoryError(f"{source}: larger than the 100 MiB safety cap")
         with open(path, "rb") as fh:
-            raw = fh.read()
+            raw = fh.read(MAX_BYTES + 1)
     except OSError as exc:
         raise InventoryError(f"{source}: {exc.strerror or exc}") from exc
+    if len(raw) > MAX_BYTES:
+        raise InventoryError(f"{source}: larger than the 100 MiB safety cap")
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -117,7 +118,10 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
     except ValueError as exc:
         raise InventoryError(f"{source}: not CSV by name and not valid JSON: {exc}") from exc
     if isinstance(doc, dict) and doc.get("bomFormat") == "CycloneDX":
-        _walk_components(doc.get("components"), source, assets, skipped, [0])
+        comps = doc.get("components")
+        if comps is not None and not isinstance(comps, list):
+            raise InventoryError(f"{source}: CycloneDX 'components' must be a list")
+        _walk_components(comps, source, assets, skipped, [0])
         return assets, skipped
     rows = doc.get("assets") if isinstance(doc, dict) else doc
     if not isinstance(rows, list):

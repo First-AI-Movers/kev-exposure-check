@@ -110,3 +110,49 @@ def test_fetch_uses_only_the_official_url(monkeypatch, tmp_path):
     code = cli.main(["--fetch", "--save-kev", str(save), "-i", str(FIX / "inventory.csv"), "--format", "json", "-o", str(tmp_path / "o.json")])
     assert code == 1 and seen == ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"]
     assert save.read_bytes() == (FIX / "kev_mini.json").read_bytes()
+
+
+def test_version_and_markdown_as_of_and_backtick_escaping(capsys, tmp_path):
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--version"])
+    assert exc.value.code == 0 and "1.0.0" in capsys.readouterr().out
+    inv = tmp_path / "weird.json"
+    inv.write_text(json.dumps([{"asset": "box-1", "vendor": "Example`soft", "product": "Widget Server"}]))
+    code = cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(inv), "--as-of", "2099-02-01"])
+    out = capsys.readouterr().out
+    assert code == 1
+    assert "- As-of date: 2099-02-01" in out
+    assert "`Example'soft`" in out
+
+
+def test_output_unwritable_and_empty_alias_and_whitespace_kev(capsys, tmp_path):
+    bad_out = tmp_path / "missing-dir" / "report.md"
+    assert cli.main(BASE + ["-o", str(bad_out)]) == 3
+    assert "could not write output" in capsys.readouterr().err
+    bad_alias = tmp_path / "alias.json"
+    bad_alias.write_text(json.dumps({"  ": "Examplesoft"}))
+    assert cli.main(BASE + ["--aliases", str(bad_alias)]) == 3
+    assert "empty vendor name" in capsys.readouterr().err
+    bad_alias.write_text(json.dumps({"Examplesoft": "   "}))
+    assert cli.main(BASE + ["--aliases", str(bad_alias)]) == 3
+    bad_kev = tmp_path / "ws.json"
+    bad_kev.write_text(json.dumps({"vulnerabilities": [{"cveID": "   ", "vendorProject": "A", "product": "B"}]}))
+    assert cli.main(["--kev", str(bad_kev), "-i", str(FIX / "inventory.csv")]) == 3
+    assert "lacks cveID" in capsys.readouterr().err
+
+
+def test_sarif_output_is_valid_and_deterministic(capsys):
+    code1, cap1 = run(capsys, "--format", "sarif", "--as-of", "2099-02-01")
+    code2, cap2 = run(capsys, "--format", "sarif", "--as-of", "2099-02-01")
+    assert code1 == 1 and code2 == 1 and cap1.out == cap2.out
+    sarif = json.loads(cap1.out)
+    assert sarif["version"] == "2.1.0"
+    run_obj = sarif["runs"][0]
+    assert run_obj["tool"]["driver"]["name"] == "kev-exposure-check"
+    assert run_obj["tool"]["driver"]["version"] == "1.0.0"
+    assert run_obj["properties"]["asOf"] == "2099-02-01"
+    assert len(run_obj["results"]) > 0
+    assert all("/" not in r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in run_obj["results"])
+    levels = {r["properties"]["confidence"]: r["level"] for r in run_obj["results"]}
+    assert levels["EXACT"] == "error"
+    assert all(r["level"] in ("error", "warning", "note") for r in run_obj["results"])

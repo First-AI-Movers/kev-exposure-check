@@ -1,6 +1,6 @@
 # Disclosure review before publication
 
-Reviewed 2026-12-24 on the staged directory as it would be published (every file under it, including `.github/`, tests and
+Reviewed 2026-12-27 on version 1.0.0 (every file under it, including `.github/`, tests and
 fixtures). Method: a recursive case-insensitive grep over all files, then a read of each hit. The same grep is repeated by the
 owner's pre-publication step on the repository's first commit.
 

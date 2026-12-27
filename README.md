@@ -23,6 +23,7 @@ pip install .                      # or run in place: PYTHONPATH=src python3 -m 
 curl -sS -L -o kev.json https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json
 kev-exposure-check --kev kev.json -i assets.csv                       # Markdown report on stdout
 kev-exposure-check --kev kev.json -i assets.csv -i sbom.cdx.json --format json -o report.json
+kev-exposure-check --kev kev.json -i assets.csv --format sarif -o results.sarif
 kev-exposure-check --fetch --save-kev kev.json -i assets.csv --as-of 2026-12-24
 ```
 
@@ -68,6 +69,13 @@ catalog vendor/product pair is reported once with its best tag and all its CVEs,
 A synthetic benchmark against the live KEV catalog (matcher validation on by-construction ground truth, not a real-world exposure
 measure): 10,000 assets in about 0.4 s and 80 MiB on a 16-vCPU x86_64 machine; `--fuzzy` is about 0.6 s and 135 MiB and trades
 precision (about 0.95 on that benchmark) for reach. The benchmark itself is not part of this repository.
+
+## Run with Docker
+
+```sh
+docker build -t kev-exposure-check .
+docker run --rm -v "$PWD:/data:ro" kev-exposure-check --kev /data/kev.json -i /data/assets.csv
+```
 
 ## Development
 

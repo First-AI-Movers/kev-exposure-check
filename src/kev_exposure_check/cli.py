@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
+import tempfile
+from pathlib import Path
 
 from . import __version__, inventory, kev, matcher, report
 
@@ -23,11 +26,29 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--fuzzy", action="store_true", help="also report FUZZY matches (off by default)")
     p.add_argument("--aliases", metavar="FILE", help='JSON object {"your vendor spelling": "catalog vendor spelling"}')
     p.add_argument("--as-of", metavar="YYYY-MM-DD", help="mark CVEs whose KEV due date is before this date")
-    p.add_argument("--format", choices=("markdown", "json"), default="markdown")
+    p.add_argument("--format", choices=("markdown", "json", "sarif"), default="markdown")
     p.add_argument("--output", "-o", metavar="FILE", help="write the report to FILE instead of stdout")
     p.add_argument("--exit-zero", action="store_true", help="exit 0 even when assets matched")
     p.add_argument("--version", action="version", version=f"kev-exposure-check {__version__}")
     return p
+
+
+def _atomic_write_bytes(path: str, payload: bytes) -> None:
+    target = Path(path)
+    tmp_path: Path | None = None
+    try:
+        fd, tmp_name = tempfile.mkstemp(prefix=".kev-exposure-check-", dir=str(target.parent))
+        tmp_path = Path(tmp_name)
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(payload)
+        os.replace(tmp_path, target)
+        tmp_path = None
+    finally:
+        if tmp_path is not None:
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def _load_aliases(path: str | None) -> dict[str, str]:
@@ -42,7 +63,13 @@ def _load_aliases(path: str | None) -> dict[str, str]:
         raise kev.KevError(f"aliases file unreadable: {exc}") from exc
     if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
         raise kev.KevError("aliases file must be a JSON object of strings")
-    return {norm_vendor(k): norm_vendor(v) for k, v in raw.items()}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        nk, nv = norm_vendor(k), norm_vendor(v)
+        if not nk or not nv:
+            raise kev.KevError("aliases file contains an empty vendor name after normalization")
+        out[nk] = nv
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -61,8 +88,7 @@ def main(argv: list[str] | None = None) -> int:
         data = kev.fetch_official() if args.fetch else kev.read_file(args.kev)
         meta, entries = kev.parse(data)
         if args.save_kev:
-            with open(args.save_kev, "wb") as fh:
-                fh.write(data)
+            _atomic_write_bytes(args.save_kev, data)
         aliases = _load_aliases(args.aliases)
         assets, skipped = [], []
         for path in args.inventory:
@@ -76,10 +102,18 @@ def main(argv: list[str] | None = None) -> int:
     results = [matcher.match_asset(a, index, args.fuzzy) for a in assets]
     files = [p.replace("\\", "/").rsplit("/", 1)[-1] for p in args.inventory]
     rep = report.build(meta, "fetch" if args.fetch else "file", assets, skipped, results, args.fuzzy, as_of, files)
-    text = report.to_json(rep) if args.format == "json" else report.to_markdown(rep)
+    if args.format == "json":
+        text = report.to_json(rep)
+    elif args.format == "sarif":
+        text = report.to_sarif(rep)
+    else:
+        text = report.to_markdown(rep)
     if args.output:
-        with open(args.output, "w", encoding="utf-8") as fh:
-            fh.write(text)
+        try:
+            _atomic_write_bytes(args.output, text.encode("utf-8"))
+        except OSError as exc:
+            print(f"error: could not write output: {exc}", file=sys.stderr)
+            return 3
     else:
         sys.stdout.write(text)
     if skipped:
