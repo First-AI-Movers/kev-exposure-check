@@ -258,4 +258,121 @@ def test_adoption_examples_exist_and_keep_url_policy():
     adoption = pathlib.Path(__file__).resolve().parents[1] / "examples" / "adoption.md"
     text = adoption.read_text(encoding="utf-8")
     assert "SARIF" in text and "pre-commit" in text and "docker run" in text
+    assert "pip install kev-exposure-check" in text and "pip install ." not in text
+    assert "fetching the official CISA KEV feed" in text
     assert "https://www.cisa.gov/" in text
+
+
+def test_opus_malformed_inputs_return_exit_3(tmp_path, capsys, monkeypatch):
+    # 1a. Deeply nested CycloneDX components (>100 depth) -> InventoryError -> exit 3
+    nested_cdx = tmp_path / "deep_cdx.json"
+    nested_cdx.write_text('{"bomFormat":"CycloneDX","components":' + '[{"name":"a","components":' * 120 + '[]' + '}]' * 120 + '}', encoding="utf-8")
+    # Also test RecursionError directly from json.loads (covers Python versions whose parser recurses)
+    deep = tmp_path / "deep.json"
+    deep.write_text("[]", encoding="utf-8")
+
+    def boom_recursion(*a, **k):
+        raise RecursionError("maximum recursion depth exceeded")
+
+    orig_loads = json.loads
+    monkeypatch.setattr(json, "loads", boom_recursion)
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(deep)]) == 3
+    assert cli.main(["--kev", str(deep), "-i", str(FIX / "inventory.csv")]) == 3
+    monkeypatch.setattr(json, "loads", orig_loads)
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(nested_cdx)]) == 3
+
+    # 1c. Oversized CSV field (> 131072 chars) -> csv.Error caught -> exit 3
+    big_csv = tmp_path / "big.csv"
+    big_csv.write_text("asset,vendor,product\nx,Acme," + "A" * 200000 + "\n", encoding="utf-8")
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(big_csv)]) == 3
+
+    # 1d. Non-string dueDate in KEV with --as-of -> exit 3
+    bad_due = tmp_path / "bad_due.json"
+    bad_due.write_text(json.dumps({
+        "vulnerabilities": [{"cveID": "CVE-2099-1", "vendorProject": "Acme", "product": "P", "dueDate": 20990101}]
+    }))
+    assert cli.main(["--kev", str(bad_due), "-i", str(FIX / "inventory.csv"), "--as-of", "2099-02-01"]) == 3
+
+    # 1e. Lone surrogate in JSON inventory -> exit 3 on write (never exit 1 / traceback)
+    surr = tmp_path / "surr.json"
+    surr.write_text('[{"asset": "bad", "vendor": "Acme", "product": "Widget Server\\ud800"}]', encoding="utf-8")
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(surr), "-o", str(tmp_path / "o.json")]) == 3
+    capsys.readouterr()
+
+
+def test_opus_sarif_per_cve_ransomware_and_uri_encoding(tmp_path, capsys):
+    kev_file = tmp_path / "k.json"
+    kev_file.write_text(json.dumps({
+        "vulnerabilities": [
+            {"cveID": "CVE-2099-1", "vendorProject": "Acme", "product": "Box", "knownRansomwareCampaignUse": "Known"},
+            {"cveID": "CVE-2099-2", "vendorProject": "Acme", "product": "Box", "knownRansomwareCampaignUse": "Unknown"},
+        ]
+    }))
+    inv = tmp_path / "my assets.csv"
+    inv.write_text("asset,vendor,product\nhost-1,Acme,Box\n", encoding="utf-8")
+    code = cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "sarif"])
+    assert code == 1
+    sarif = json.loads(capsys.readouterr().out)
+    by_cve = {r["ruleId"]: r for r in sarif["runs"][0]["results"]}
+    assert by_cve["CVE-2099-1"]["properties"]["ransomwareKnown"] is True
+    assert by_cve["CVE-2099-2"]["properties"]["ransomwareKnown"] is False
+    assert by_cve["CVE-2099-1"]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] == "my%20assets.csv"
+
+
+def test_opus_unicode_product_and_punctuation_skipped_and_markdown_sanitized(tmp_path, capsys):
+    kev_file = tmp_path / "k.json"
+    kev_file.write_text(json.dumps({
+        "vulnerabilities": [
+            {"cveID": "CVE-2099-9", "vendorProject": "Acme", "product": "路由器"},
+        ]
+    }))
+    inv = tmp_path / "u.json"
+    inv.write_text(json.dumps([
+        {"asset": "edge<script>\r\n# Bad", "vendor": "Acme", "product": "路由器"},
+        {"asset": "punct-only", "vendor": "Acme", "product": "---"},
+    ]))
+    code = cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "json"])
+    assert code == 1
+    doc = json.loads(capsys.readouterr().out)
+    assert doc["summary"]["assets_flagged"] == 1
+    assert len(doc["inventory"]["skipped_rows"]) == 1
+    assert "no searchable characters" in doc["inventory"]["skipped_rows"][0]["reason"]
+
+    code_md = cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "markdown"])
+    md = capsys.readouterr().out
+    assert code_md == 1
+    assert "<script>" not in md and "\r" not in md and "&lt;script&gt;" in md
+
+
+def test_opus_user_alias_precedence_and_atomic_mode_and_symlink_refusal(tmp_path, capsys):
+    kev_file = tmp_path / "k.json"
+    kev_file.write_text(json.dumps({
+        "vulnerabilities": [
+            {"cveID": "CVE-2099-1", "vendorProject": "Acme", "product": "Thing"},
+            {"cveID": "CVE-2099-2", "vendorProject": "Microsoft", "product": "Thing"},
+        ]
+    }))
+    alias_file = tmp_path / "al.json"
+    alias_file.write_text(json.dumps({"MS": "Acme"}))
+    inv = tmp_path / "i.csv"
+    inv.write_text("asset,vendor,product\nh1,MS,Thing\nh2,Microsoft,Thing\n")
+    assert cli.main(["--kev", str(kev_file), "-i", str(inv), "--aliases", str(alias_file), "--format", "json"]) == 1
+    doc = json.loads(capsys.readouterr().out)
+    by_asset = {a["asset"]: [(e["confidence"], e["kev_vendor"]) for e in a["exposures"]] for a in doc["assets"]}
+    assert by_asset["h1"] == [("EXACT", "Acme")]
+    assert by_asset["h2"] == [("EXACT", "Microsoft")]
+
+    # New output file should be readable (not forced 0o600)
+    import stat
+
+    out_file = tmp_path / "report.json"
+    assert cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "json", "-o", str(out_file)]) == 1
+    assert stat.S_IMODE(out_file.stat().st_mode) & 0o444
+
+    # Symlink target refused cleanly with exit 3
+    real = tmp_path / "real.json"
+    real.write_text("keep")
+    link = tmp_path / "link.json"
+    link.symlink_to(real)
+    assert cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "json", "-o", str(link)]) == 3
+    assert real.read_text() == "keep"

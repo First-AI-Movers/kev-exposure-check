@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import datetime
 import json
+from urllib.parse import quote
 
 from . import __version__
 
@@ -82,7 +83,7 @@ def to_sarif(report: dict) -> str:
                     },
                     "locations": [{
                         "physicalLocation": {
-                            "artifactLocation": {"uri": asset["source"]},
+                            "artifactLocation": {"uri": quote(asset["source"], safe="")},
                         }
                     }],
                     "properties": {
@@ -90,7 +91,7 @@ def to_sarif(report: dict) -> str:
                         "confidence": ex["confidence"],
                         "dueDate": cve["dueDate"],
                         "pastDue": bool(cve.get("past_due")),
-                        "ransomwareKnown": ex["ransomware_known"],
+                        "ransomwareKnown": cve["knownRansomwareCampaignUse"] == "Known",
                     },
                 })
     sarif = {
@@ -117,11 +118,11 @@ def to_sarif(report: dict) -> str:
 
 
 def _cell(text: str) -> str:
-    return str(text).replace("|", "\\|").replace("\n", " ")
+    return str(text).replace("\r", " ").replace("\n", " ").replace("<", "&lt;").replace(">", "&gt;").replace("|", "\\|")
 
 
 def _code(text: str) -> str:
-    return str(text).replace("`", "'").replace("\n", " ")
+    return str(text).replace("\r", " ").replace("\n", " ").replace("<", "&lt;").replace(">", "&gt;").replace("`", "'")
 
 
 def to_markdown(report: dict) -> str:

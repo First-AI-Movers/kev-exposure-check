@@ -228,3 +228,27 @@ def test_normalize_aliases_and_catch_all_variants():
     assert not nz.related_by_containment(frozenset({"ab"}), frozenset({"ab", "tool"}), True)
     assert not nz.related_by_containment(frozenset({"widget"}), frozenset({"widget", "pro"}), False)
     assert nz.related_by_containment(frozenset({"widget"}), frozenset({"widget", "pro"}), True)
+
+
+def test_opus_catch_all_tightened_cross_identity_confirmed_and_csv_line_num(tmp_path):
+    # 5. Tightened is_catch_all
+    assert nz.is_catch_all("multiple products")
+    assert nz.is_catch_all("multiple widget devices")
+    assert nz.is_catch_all("various products")
+    assert nz.is_catch_all("all versions")
+    assert not nz.is_catch_all("all in one tool")
+
+    # 7. vendor_confirmed across ALL identities of an asset
+    _, entries = kev.parse((FIX / "kev_mini.json").read_bytes())
+    idx = matcher.Index(entries)
+    # Asset has empty primary vendor + confirmed secondary identity ("Examplesoft", "Widget Server")
+    a = inventory.Asset("multi", "", "Widget Server", "1.0", "t", identities=[("Examplesoft", "Widget Server")])
+    out = matcher.match_asset(a, idx)
+    assert [(m["confidence"], m["kev_vendor"]) for m in out] == [("EXACT", "Examplesoft")]
+
+    # 10. CSV skipped_rows[].line uses actual file line number (including multiline quoted cell)
+    csv_path = tmp_path / "ml.csv"
+    csv_path.write_text('asset,vendor,product\na1,"Acme\nCorp",Widget\n\na2,NoProd,\n', encoding="utf-8")
+    assets, skipped = inventory.read(str(csv_path))
+    assert len(assets) == 1 and len(skipped) == 1
+    assert skipped[0]["line"] == 5

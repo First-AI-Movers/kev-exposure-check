@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -33,14 +34,27 @@ def _parser() -> argparse.ArgumentParser:
     return p
 
 
+def _default_file_mode(target: Path) -> int:
+    if target.is_symlink():
+        raise OSError("refusing to write through a symlink")
+    try:
+        return stat.S_IMODE(target.stat().st_mode)
+    except FileNotFoundError:
+        cur = os.umask(0o022)
+        os.umask(cur)
+        return 0o644 & ~cur
+
+
 def _atomic_write_bytes(path: str, payload: bytes) -> None:
     target = Path(path)
+    mode = _default_file_mode(target)
     tmp_path: Path | None = None
     try:
         fd, tmp_name = tempfile.mkstemp(prefix=".kev-exposure-check-", dir=str(target.parent))
         tmp_path = Path(tmp_name)
         with os.fdopen(fd, "wb") as fh:
             fh.write(payload)
+        os.chmod(tmp_path, mode)
         os.replace(tmp_path, target)
         tmp_path = None
     finally:
@@ -54,18 +68,18 @@ def _atomic_write_bytes(path: str, payload: bytes) -> None:
 def _load_aliases(path: str | None) -> dict[str, str]:
     if not path:
         return {}
-    from .normalize import norm_vendor
+    from .normalize import norm_vendor_base
 
     try:
         with open(path, encoding="utf-8") as fh:
             raw = json.load(fh)
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, RecursionError) as exc:
         raise kev.KevError(f"aliases file unreadable: {exc}") from exc
     if not isinstance(raw, dict) or not all(isinstance(k, str) and isinstance(v, str) for k, v in raw.items()):
         raise kev.KevError("aliases file must be a JSON object of strings")
     out: dict[str, str] = {}
     for k, v in raw.items():
-        nk, nv = norm_vendor(k), norm_vendor(v)
+        nk, nv = norm_vendor_base(k), norm_vendor_base(v)
         if not nk or not nv:
             raise kev.KevError("aliases file contains an empty vendor name after normalization")
         out[nk] = nv
@@ -98,6 +112,15 @@ def main(argv: list[str] | None = None) -> int:
     except (kev.KevError, inventory.InventoryError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
+    from .normalize import norm_product
+
+    matchable_assets = []
+    for a in assets:
+        if any(norm_product(prod) for _, prod in a.all_identities()):
+            matchable_assets.append(a)
+        else:
+            skipped.append({"source": a.source, "line": None, "reason": f"asset '{a.asset}' product has no searchable characters"})
+    assets = matchable_assets
     index = matcher.Index(entries, aliases)
     results = [matcher.match_asset(a, index, args.fuzzy) for a in assets]
     files = [p.replace("\\", "/").rsplit("/", 1)[-1] for p in args.inventory]
@@ -111,11 +134,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.output:
         try:
             _atomic_write_bytes(args.output, text.encode("utf-8"))
-        except OSError as exc:
+        except (OSError, UnicodeError) as exc:
             print(f"error: could not write output: {exc}", file=sys.stderr)
             return 3
     else:
-        sys.stdout.write(text)
+        try:
+            encoded = text.encode("utf-8")  # fail closed on lone surrogates before printing
+            sys.stdout.write(encoded.decode("utf-8"))
+        except (OSError, UnicodeError) as exc:
+            print(f"error: could not write output: {exc}", file=sys.stderr)
+            return 3
     if skipped:
         print(f"warning: {len(skipped)} inventory row(s) skipped (see the JSON report)", file=sys.stderr)
     return 0 if args.exit_zero or rep["summary"]["assets_flagged"] == 0 else 1

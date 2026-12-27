@@ -9,6 +9,7 @@ import urllib.request
 OFFICIAL_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"
 MAX_BYTES = 50 * 1024 * 1024
 REQUIRED = ("cveID", "vendorProject", "product")
+OPTIONAL_TEXT = ("vulnerabilityName", "dateAdded", "dueDate", "knownRansomwareCampaignUse", "requiredAction")
 
 
 class KevError(Exception):
@@ -44,7 +45,7 @@ def parse(data: bytes) -> tuple[dict, list[dict]]:
     """Return (catalog metadata, entries). The metadata carries the SHA-256 of the exact bytes read."""
     try:
         doc = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError) as exc:
+    except (UnicodeDecodeError, ValueError, RecursionError) as exc:
         raise KevError(f"KEV catalog is not valid UTF-8 JSON: {exc}") from exc
     vulns = doc.get("vulnerabilities") if isinstance(doc, dict) else None
     if not isinstance(vulns, list):
@@ -53,6 +54,9 @@ def parse(data: bytes) -> tuple[dict, list[dict]]:
     for i, v in enumerate(vulns):
         if not isinstance(v, dict) or any(not isinstance(v.get(k), str) or not v.get(k).strip() for k in REQUIRED):
             raise KevError(f"KEV entry {i} lacks cveID, vendorProject or product")
+        for opt in OPTIONAL_TEXT:
+            if opt in v and v[opt] is not None and not isinstance(v[opt], str):
+                raise KevError(f"KEV entry {i} has non-string {opt}")
         entries.append(v)
     meta = {
         "title": doc.get("title"),

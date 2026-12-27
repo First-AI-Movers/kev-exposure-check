@@ -32,30 +32,42 @@ BUILTIN_VENDOR_ALIASES = {
     "sun microsystems": "oracle",
     "redhat": "red hat",
 }
-_CATCH_ALL = re.compile(r"^(multiple|various|all)\b")
+_CATCH_ALL = re.compile(
+    r"^(?:multiple|various)(?:\s+[a-z0-9]+)?\s+(?:products?|devices?|versions?|models?|appliances?|routers?|switches?|systems?|software|platforms?)$"
+    r"|^all\s+(?:products?|devices?|versions?|models?)$"
+    r"|^(?:multiple|various|all|unspecified|unknown)$"
+)
 
 
 def tokens(text) -> list[str]:
-    """Lowercase ASCII-folded alphanumeric tokens. '&' reads as 'and'; '+' reads as 'plus'; '#' as 'sharp'."""
+    """Lowercase Unicode-preserving tokens with combining accents folded. '&'->'and', '+'->'plus', '#'->'sharp'."""
     if text is None:
         return []
-    s = unicodedata.normalize("NFKD", str(text)).encode("ascii", "ignore").decode("ascii").lower()
+    decomposed = unicodedata.normalize("NFKD", str(text))
+    no_marks = "".join(ch for ch in decomposed if unicodedata.category(ch) != "Mn")
+    s = unicodedata.normalize("NFKC", no_marks).casefold()
     s = s.replace("&", " and ").replace("+", " plus ").replace("#", " sharp ")
-    return re.findall(r"[a-z0-9]+", s)
+    return [tok for tok in re.findall(r"[^\W_]+", s, flags=re.UNICODE) if tok]
 
 
 def norm_product(text) -> str:
     return " ".join(tokens(text))
 
 
-def norm_vendor(text, aliases: dict[str, str] | None = None) -> str:
+def norm_vendor_base(text) -> str:
+    """Normalize a vendor name (strip legal/filler words) without applying any alias table."""
     toks = tokens(text)
     kept = [t for t in toks if t not in LEGAL_TOKENS]
-    out = " ".join(kept or toks)
-    table = dict(BUILTIN_VENDOR_ALIASES)
-    if aliases:
-        table.update(aliases)
-    return table.get(out, out)
+    return " ".join(kept or toks)
+
+
+def norm_vendor(text, aliases: dict[str, str] | None = None) -> str:
+    out = norm_vendor_base(text)
+    # User-supplied aliases take precedence over built-in aliases so e.g. {"MS": "Acme"}
+    # does not rewrite the key to "microsoft" or clobber "Microsoft".
+    if aliases and out in aliases:
+        return aliases[out]
+    return BUILTIN_VENDOR_ALIASES.get(out, out)
 
 
 def product_tokens(norm: str) -> frozenset[str]:

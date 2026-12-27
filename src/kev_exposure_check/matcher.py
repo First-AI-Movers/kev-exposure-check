@@ -60,13 +60,25 @@ def match_asset(asset, index: Index, fuzzy: bool = False) -> list[dict]:
         if cur is None or RANK[tag] < cur[0]:
             best[id(g)] = (RANK[tag], g, tag if not note else f"{tag}|{note}")
 
-    for vendor, product in asset.all_identities():
+    identities = asset.all_identities()
+    # Evaluate vendor confirmation across ALL identities of the asset so an EXACT hit
+    # on one identity suppresses spurious PRODUCT_ONLY hits on other vendors for the same product.
+    confirmed_products: set[str] = set()
+    for vendor, product in identities:
+        npd = nz.norm_product(product)
+        if not npd or not vendor:
+            continue
+        nv = nz.norm_vendor(vendor, index.aliases)
+        if nv and any(g.nv == nv for g in index.by_product.get(npd, ())):
+            confirmed_products.add(npd)
+
+    for vendor, product in identities:
         npd = nz.norm_product(product)
         if not npd:
             continue
         nv = nz.norm_vendor(vendor, index.aliases) if vendor else ""
         same_product = index.by_product.get(npd, ())
-        vendor_confirmed = bool(nv) and any(g.nv == nv for g in same_product)
+        vendor_confirmed = npd in confirmed_products
         for g in same_product:
             if nv and nv == g.nv:
                 offer(g, EXACT, "")

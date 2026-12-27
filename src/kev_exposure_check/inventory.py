@@ -63,6 +63,8 @@ def _cpe_identity(cpe: str) -> tuple[str, str] | None:
 def _walk_components(components, source: str, out: list[Asset], skipped: list[dict], counter: list[int]) -> None:
     if not isinstance(components, list):
         return
+    if len(counter) > 1 and counter[1] > 100:
+        raise InventoryError(f"{source}: CycloneDX components nested too deeply")
     for comp in components:
         if not isinstance(comp, dict):
             continue
@@ -81,7 +83,14 @@ def _walk_components(components, source: str, out: list[Asset], skipped: list[di
             out.append(a)
         else:
             skipped.append({"source": source, "line": None, "reason": f"component {counter[0]} has no name or cpe"})
-        _walk_components(comp.get("components"), source, out, skipped, counter)
+        if isinstance(comp.get("components"), list):
+            if len(counter) == 1:
+                counter.append(1)
+            counter[1] += 1
+            try:
+                _walk_components(comp.get("components"), source, out, skipped, counter)
+            finally:
+                counter[1] -= 1
 
 
 def read(path: str) -> tuple[list[Asset], list[dict]]:
@@ -104,18 +113,22 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
         reader = csv.DictReader(io.StringIO(text))
         if not reader.fieldnames:
             raise InventoryError(f"{source}: empty CSV")
-        for ordinal, row in enumerate(reader, start=2):
-            if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
-                continue
-            a = _from_row(row, source, ordinal)
-            if a is None:
-                skipped.append({"source": source, "line": ordinal, "reason": "no product column value"})
-            else:
-                assets.append(a)
+        try:
+            for row in reader:
+                line_no = reader.line_num
+                if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
+                    continue
+                a = _from_row(row, source, line_no)
+                if a is None:
+                    skipped.append({"source": source, "line": line_no, "reason": "no product column value"})
+                else:
+                    assets.append(a)
+        except csv.Error as exc:
+            raise InventoryError(f"{source}: malformed CSV: {exc}") from exc
         return assets, skipped
     try:
         doc = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise InventoryError(f"{source}: not CSV by name and not valid JSON: {exc}") from exc
     if isinstance(doc, dict) and doc.get("bomFormat") == "CycloneDX":
         comps = doc.get("components")

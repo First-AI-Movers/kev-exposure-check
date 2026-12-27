@@ -2,7 +2,7 @@
 
 Copy-paste recipes for matching an asset inventory or CycloneDX SBOM against the CISA KEV catalog in local checks and CI.
 
-## 1. GitHub Code Scanning (SARIF 2.1.0, offline catalog)
+## 1. GitHub Code Scanning (SARIF 2.1.0, fetching the official CISA KEV feed)
 
 ```yaml
 name: kev-exposure-check
@@ -25,7 +25,7 @@ jobs:
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
         with:
           python-version: "3.12"
-      - run: python -m pip install .
+      - run: python -m pip install kev-exposure-check
       - run: |
           kev-exposure-check \
             --fetch \
