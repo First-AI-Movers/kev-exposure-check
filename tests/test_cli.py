@@ -155,7 +155,7 @@ def test_sarif_output_is_valid_and_deterministic(capsys):
     assert run_obj["properties"]["asOf"] == "2099-02-01"
     assert len(run_obj["results"]) > 0
     assert all("/" not in r["locations"][0]["physicalLocation"]["artifactLocation"]["uri"] for r in run_obj["results"])
-    levels = {r["properties"]["confidence"]: r["level"] for r in run_obj["results"]}
+    levels = {r["properties"]["confidence"]: r["level"] for r in run_obj["results"] if "confidence" in r["properties"]}
     assert levels["EXACT"] == "error"
     assert all(r["level"] in ("error", "warning", "note") for r in run_obj["results"])
 
@@ -233,7 +233,7 @@ def test_sarif_rules_cover_all_results_and_fuzzy_adds_notes(capsys):
     rule_ids = [r["id"] for r in rules]
     assert rule_ids == sorted(rule_ids)
     assert all(res["ruleId"] in rule_ids for res in run_obj["results"])
-    assert any(res["level"] == "note" and res["properties"]["confidence"] == "FUZZY" for res in run_obj["results"])
+    assert any(res["level"] == "note" and res["properties"].get("confidence") == "FUZZY" for res in run_obj["results"])
     assert any(res["level"] == "warning" and res["properties"]["confidence"] == "PRODUCT_ONLY" for res in run_obj["results"])
     assert any(res["level"] == "error" and res["properties"]["confidence"] == "EXACT" for res in run_obj["results"])
 

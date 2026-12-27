@@ -17,7 +17,7 @@ OPTIONAL_TEXT = ("vulnerabilityName", "dateAdded", "dueDate", "knownRansomwareCa
 class _CisaOnlyRedirectHandler(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         parts = urllib.parse.urlsplit(newurl)
-        if parts.scheme != "https" or (parts.hostname or "").lower() != OFFICIAL_HOST:
+        if parts.scheme != "https" or (parts.hostname or "").lower() != OFFICIAL_HOST or parts.port not in (None, 443):
             raise KevError("refusing redirect outside https://www.cisa.gov/")
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
@@ -37,7 +37,7 @@ def fetch_official(timeout: float = 60.0) -> bytes:
             data = resp.read(MAX_BYTES + 1)
     except KevError:
         raise
-    except (OSError, http.client.HTTPException) as exc:
+    except (OSError, ValueError, http.client.HTTPException) as exc:  # ValueError: a malformed redirect address
         raise KevError(f"could not fetch the official KEV feed: {exc}") from exc
     if len(data) > MAX_BYTES:
         raise KevError("KEV feed larger than the 50 MiB safety cap")
@@ -64,6 +64,10 @@ def parse(data: bytes) -> tuple[dict, list[dict]]:
     vulns = doc.get("vulnerabilities") if isinstance(doc, dict) else None
     if not isinstance(vulns, list):
         raise KevError("KEV catalog has no 'vulnerabilities' list")
+    if any(not isinstance(doc.get(k), (str, type(None))) for k in ("title", "catalogVersion", "dateReleased")):
+        raise KevError("KEV catalog title, catalogVersion and dateReleased must be text")
+    if not vulns or doc.get("count") not in (None, len(vulns)) or isinstance(doc.get("count"), (bool, float)):
+        raise KevError("KEV catalog is incomplete: it has no entries, or its 'count' is not the number of its entries")
     entries = []
     for i, v in enumerate(vulns):
         if not isinstance(v, dict) or any(not isinstance(v.get(k), str) or not v.get(k).strip() for k in REQUIRED):

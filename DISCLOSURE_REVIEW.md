@@ -26,6 +26,9 @@ Other checks:
 
 - Fixtures are synthetic: invented vendors (Examplesoft, Contoso Systems, Fabrikam, Globex, Hooli, Umbrella, Initech, Cafe Works, Nobody Ltd), CVE
   ids in the unassigned `CVE-2099` range, and a `catalogVersion` of `2099.01.01`. No real inventory, host or customer is in the tree.
+- `src/kev_exposure_check/normalize.py`, `tests/test_real_names.py` and the README name real vendors and products (such as Microsoft Windows or
+  Fortinet FortiOS). They come from the public CISA KEV catalog and public product names, not from any inventory; the CVE ids beside them in the
+  tests are invented.
 - The tool opens no network connection unless `--fetch` is given, and then only the official CISA KEV URL; a test pins both.
 - The only third-party data named is the CISA KEV catalog (CC0 1.0). It is not bundled.
 - `SECURITY.md` names GitHub private vulnerability reporting as the channel; the repository owner must enable it at publication.

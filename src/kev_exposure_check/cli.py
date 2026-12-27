@@ -68,6 +68,16 @@ def _atomic_write_bytes(path: str, payload: bytes) -> None:
                 pass
 
 
+def _write_stdout(payload: bytes) -> None:
+    """UTF-8 bytes whatever the locale, flushed here so that a full disk or a closed pipe is exit 3."""
+    try:
+        sys.stdout.buffer.write(payload)
+        sys.stdout.buffer.flush()
+    except OSError:
+        os.dup2(os.open(os.devnull, os.O_WRONLY), sys.stdout.fileno())  # else Python fails again on its own flush at exit
+        raise
+
+
 def _load_aliases(path: str | None) -> dict[str, str]:
     if not path:
         return {}
@@ -95,7 +105,7 @@ def main(argv: list[str] | None = None) -> int:
         print("error: --save-kev needs --fetch", file=sys.stderr)
         return 2
     as_of = None
-    if args.as_of:
+    if args.as_of is not None:
         try:
             as_of = report.parse_date(args.as_of)
         except ValueError:
@@ -115,19 +125,15 @@ def main(argv: list[str] | None = None) -> int:
     except (kev.KevError, inventory.InventoryError, OSError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 3
-    from .normalize import norm_product
-
-    matchable_assets = []
-    for a in assets:
-        if any(norm_product(prod) for _, prod in a.all_identities()):
-            matchable_assets.append(a)
-        else:
-            skipped.append({"source": a.source, "line": None, "reason": f"asset '{a.asset}' product has no searchable characters"})
-    assets = matchable_assets
+    assets, unsearchable = matcher.searchable(assets)
+    skipped += unsearchable
+    if not assets:
+        print("error: no asset has a product name with a letter or digit", file=sys.stderr)
+        return 3
     index = matcher.Index(entries, aliases)
-    results = [matcher.match_asset(a, index, args.fuzzy) for a in assets]
+    results, by_hand = matcher.match_all(assets, index, args.fuzzy)
     files = [inventory.label(p) for p in args.inventory]
-    rep = report.build(meta, "fetch" if args.fetch else "file", assets, skipped, results, args.fuzzy, as_of, files)
+    rep = report.build(meta, "fetch" if args.fetch else "file", assets, skipped, results, args.fuzzy, as_of, files, by_hand)
     try:
         if args.format == "json":
             text = report.to_json(rep)
@@ -139,12 +145,18 @@ def main(argv: list[str] | None = None) -> int:
         if args.output:
             _atomic_write_bytes(args.output, encoded)
         else:
-            sys.stdout.write(encoded.decode("utf-8"))
+            _write_stdout(encoded)
     except (OSError, UnicodeError) as exc:
         print(f"error: could not write output: {exc}", file=sys.stderr)
         return 3
     if skipped:
-        print(f"warning: {len(skipped)} inventory row(s) skipped (see the JSON report)", file=sys.stderr)
+        print(f"warning: {len(skipped)} inventory row(s) skipped or suspect (listed in the report)", file=sys.stderr)
+    if by_hand:
+        print(f"warning: {len(by_hand)} asset(s) did not match but come near the catalog: check them by hand (listed in the report)", file=sys.stderr)
+    alerts = text.count('"ruleId":') if args.format == "sarif" else 0
+    if alerts > report.GITHUB_SHOWN_RESULTS:
+        print(f"warning: {alerts} SARIF results; GitHub code scanning keeps only the top {report.GITHUB_SHOWN_RESULTS} of a run and "
+              f"refuses more than {report.GITHUB_MAX_RESULTS}. Split the inventory.", file=sys.stderr)
     return 0 if args.exit_zero or rep["summary"]["assets_flagged"] == 0 else 1
 
 

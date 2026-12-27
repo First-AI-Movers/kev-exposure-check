@@ -57,7 +57,7 @@ repos:
     hooks:
       - id: kev-exposure-check
         name: Check asset inventory against saved CISA KEV catalog
-        entry: kev-exposure-check --kev kev.json -i assets.csv --format markdown
+        entry: kev-exposure-check --kev kev.json -i assets.csv -i sbom.cdx.json --format markdown
         language: system
         files: '(assets\.csv|sbom\.cdx\.json)$'
         pass_filenames: false

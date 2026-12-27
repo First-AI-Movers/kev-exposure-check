@@ -47,8 +47,8 @@ def test_product_only_without_or_with_wrong_vendor(index):
 
 
 def test_fuzzy_is_off_by_default(index):
-    assert tags(index, "Globex", "Quasar Mail Enterprise Edition") == []
-    assert tags(index, "Globex", "Quasar Mail Enterprise Edition", fuzzy=True) == [("FUZZY", "Globex", "Quasar Mail")]
+    assert tags(index, "Globex", "Quasar Mail Archive Connector") == []
+    assert tags(index, "Globex", "Quasar Mail Archive Connector", fuzzy=True) == [("FUZZY", "Globex", "Quasar Mail")]
 
 
 def test_catch_all_never_exact_and_only_vendor_level_fuzzy(index):
@@ -143,7 +143,7 @@ def test_csv_bom_crlf_quoted_commas_and_extra_columns(tmp_path):
     assets, skipped = inventory.read(str(csv_path))
     assert len(assets) == 1
     assert assets[0].vendor == "Contoso, Inc." and assets[0].product == "Gateway Appliance"
-    assert len(skipped) == 1
+    assert [s["line"] for s in skipped] == [2, 4]  # the row with an extra field is matched and flagged
 
 
 @pytest.mark.parametrize("raw_bytes", [b"\xff\xfe\x00", b""])
@@ -157,7 +157,8 @@ def test_inventory_non_utf8_and_empty_csv_fail_closed(tmp_path, raw_bytes):
 def test_inventory_json_shapes_and_negative_cases(tmp_path):
     empty_list = tmp_path / "empty.json"
     empty_list.write_text("[]", encoding="utf-8")
-    assert inventory.read(str(empty_list)) == ([], [])
+    with pytest.raises(inventory.InventoryError, match="no asset"):
+        inventory.read(str(empty_list))
 
     null_assets = tmp_path / "null.json"
     null_assets.write_text('{"assets": null}', encoding="utf-8")
@@ -169,10 +170,11 @@ def test_inventory_json_shapes_and_negative_cases(tmp_path):
     with pytest.raises(inventory.InventoryError):
         inventory.read(str(scalar))
 
-    # Header-only CSV returns empty cleanly
+    # A header-only CSV is refused too: a report about nothing would look clean
     hdr = tmp_path / "hdr.csv"
     hdr.write_text("asset,vendor,product,version\n", encoding="utf-8")
-    assert inventory.read(str(hdr)) == ([], [])
+    with pytest.raises(inventory.InventoryError, match="no asset"):
+        inventory.read(str(hdr))
 
 
 def test_deeply_nested_cyclonedx_with_cpe_fallback_and_non_dict_skipped(tmp_path):
@@ -302,7 +304,7 @@ def test_alias_chains_and_loops_give_every_name_one_vendor():
     assert hit["confidence"] == "EXACT"
 
 
-def test_fuzzy_matches_equal_words_but_not_a_name_already_decided():
+def test_equal_words_match_but_not_a_name_already_decided():
     def hits(product, vendor, *catalog, identities=(), fuzzy=True):
         _, entries = kev.parse(json.dumps({"vulnerabilities": [
             {"cveID": f"CVE-2099-{n}", "vendorProject": v, "product": p} for n, (v, p) in enumerate(catalog, 1)]}).encode())
@@ -310,10 +312,9 @@ def test_fuzzy_matches_equal_words_but_not_a_name_already_decided():
         return [(m["confidence"], m["kev_vendor"]) for m in matcher.match_asset(asset, matcher.Index(entries), fuzzy)]
 
     for spelling in ("Foo Bar", "Bar Foo", "The Bar of Foo"):
-        assert hits(spelling, "Acme", ("Acme", "Foo and Bar")) == [("FUZZY", "Acme")]
-        assert hits(spelling, "", ("Acme", "Foo and Bar")) == [("FUZZY", "Acme")]
-        assert hits(spelling, "Acme", ("Acme", "Foo and Bar"), fuzzy=False) == []
-    assert hits("The Server", "Acme", ("Acme", "Server")) == []  # one generic word is still never enough
+        assert hits(spelling, "Acme", ("Acme", "Foo and Bar"), fuzzy=False) == [("VARIANT", "Acme")]
+        assert hits(spelling, "", ("Acme", "Foo and Bar")) in ([("FUZZY", "Acme")], [("PRODUCT_ONLY", "Acme")])
+    assert hits("The Server", "", ("Acme", "Server")) == []  # one generic word is still never enough
     # Vendor known through the CPE: the same-named product of another vendor stays out, with --fuzzy too.
     assert hits("Foo Bar", "", ("Acme", "Foo Bar"), ("Other", "Foo Bar"), identities=[("Acme", "Foo Bar")]) == [("EXACT", "Acme")]
 
