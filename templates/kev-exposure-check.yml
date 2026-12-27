@@ -1,0 +1,61 @@
+spec:
+  inputs:
+    inventory_path:
+      type: string
+      description: Path to CSV, JSON, or CycloneDX SBOM asset inventory in the repository.
+    kev_path:
+      default: ""
+      description: Path to a local CISA KEV catalog JSON file (leave empty only when fetch is "true").
+    fetch:
+      default: "false"
+      options: ["false", "true"]
+      description: Fetch the official CISA KEV JSON from cisa.gov when kev_path is empty.
+    fuzzy:
+      default: "false"
+      options: ["false", "true"]
+      description: Enable opt-in FUZZY product matching.
+    as_of:
+      default: ""
+      description: Optional YYYY-MM-DD date to flag overdue KEV entries.
+    fail_on_match:
+      default: "true"
+      options: ["true", "false"]
+      description: Exit 1 when at least one asset matches KEV.
+    report_path:
+      default: kev-exposure-report.json
+      description: Output path for the JSON report artifact.
+    sarif_path:
+      default: ""
+      description: Optional SARIF 2.1.0 report output path.
+    tool_git_url:
+      type: string
+      description: Git URL of the kev-exposure-check repository.
+    tool_version:
+      type: string
+      description: Exact release tag to check out (never a mutable branch).
+    stage:
+      default: test
+    image:
+      default: "python:3.12-slim"
+---
+kev-exposure-check:
+  stage: $[[ inputs.stage ]]
+  image: $[[ inputs.image ]]
+  variables:
+    KEV_INVENTORY_PATH: $[[ inputs.inventory_path ]]
+    KEV_CATALOG_PATH: $[[ inputs.kev_path ]]
+    KEV_FETCH: $[[ inputs.fetch ]]
+    KEV_FUZZY: $[[ inputs.fuzzy ]]
+    KEV_AS_OF: $[[ inputs.as_of ]]
+    KEV_FAIL_ON_MATCH: $[[ inputs.fail_on_match ]]
+    KEV_REPORT_PATH: $[[ inputs.report_path ]]
+    KEV_SARIF_PATH: $[[ inputs.sarif_path ]]
+  before_script:
+    - apt-get update -qq && apt-get install -y -qq git >/dev/null 2>&1 || true
+    - git clone --quiet --depth 1 --branch "$[[ inputs.tool_version ]]" "$[[ inputs.tool_git_url ]]" "$CI_PROJECT_DIR/.kev-tool"
+  script:
+    - sh "$CI_PROJECT_DIR/.kev-tool/bin/kev-exposure-check-ci"
+  artifacts:
+    when: always
+    paths:
+      - $[[ inputs.report_path ]]

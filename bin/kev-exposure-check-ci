@@ -1,0 +1,88 @@
+#!/bin/sh
+# Shared CI entrypoint for kev-exposure-check (GitHub Action + GitLab CI/CD component).
+# Exit codes are the tool's own: 0 clean (or fail-on-match=false), 1 matched, 2 usage, 3 input unreadable.
+# Reports are written to a private directory first, so a failed run can never publish an older report as its result.
+# With fetch=true the catalog is downloaded once and every report is made from that one copy.
+set -eu
+
+here=$(cd -- "$(dirname -- "$0")/.." && pwd)
+src="${KEV_SRC_DIR:-$here/src}"
+
+# The working directory is the repository under test, and it may hold a stranger's pull request. "python3 -m" would
+# import from it first, so a file named json.py or a folder named kev_exposure_check could take over the check.
+# Isolated mode (-I) leaves the working directory and PYTHON* variables out; only the tool's own source is added.
+tool() {
+  python3 -I -c 'import runpy, sys; sys.path.insert(0, sys.argv.pop(1)); runpy.run_module("kev_exposure_check", run_name="__main__", alter_sys=True)' "$src" "$@"
+}
+report="${KEV_REPORT_PATH:-kev-exposure-report.json}"
+out_file="${KEV_OUTPUT_FILE:-${GITHUB_OUTPUT:-}}"
+
+emit() { # result assets_flagged distinct_cves report_path
+  if [ -n "$out_file" ]; then
+    printf 'result=%s\nassets_flagged=%s\ndistinct_cves=%s\nreport_path=%s\n' "$1" "$2" "$3" "$4" >> "$out_file"
+  fi
+}
+usage() {
+  printf 'error: %s\n' "$1" >&2
+  emit ERROR 0 0 ""
+  exit 2
+}
+
+# A misspelt switch must stop the run: read as "off", it would silently disable the gate.
+for value in "${KEV_FETCH:-false}" "${KEV_FUZZY:-false}" "${KEV_FAIL_ON_MATCH:-true}"; do
+  case "$value" in
+    true | false) ;;
+    *) usage "fetch, fuzzy and fail-on-match take true or false" ;;
+  esac
+done
+if [ -z "${KEV_INVENTORY_PATH:-}" ]; then usage "set inventory-path"; fi
+if [ -z "${KEV_CATALOG_PATH:-}" ] && [ "${KEV_FETCH:-false}" != "true" ]; then
+  usage "set kev-path (offline) or fetch=true"
+fi
+
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+
+set -- --inventory "$KEV_INVENTORY_PATH"
+if [ "${KEV_FUZZY:-false}" = "true" ]; then set -- "$@" --fuzzy; fi
+if [ -n "${KEV_ALIASES_PATH:-}" ]; then set -- "$@" --aliases "$KEV_ALIASES_PATH"; fi
+if [ -n "${KEV_AS_OF:-}" ]; then set -- "$@" --as-of "$KEV_AS_OF"; fi
+
+code=0
+if [ -n "${KEV_CATALOG_PATH:-}" ]; then
+  catalog=$KEV_CATALOG_PATH
+  tool "$@" --kev "$catalog" --format json --output "$work/report.json" || code=$?
+else
+  catalog="$work/kev.json"
+  tool "$@" --fetch --save-kev "$catalog" --format json --output "$work/report.json" || code=$?
+fi
+if [ "$code" -gt 1 ] || [ ! -f "$work/report.json" ]; then
+  emit ERROR 0 0 ""
+  if [ "$code" -le 1 ]; then code=3; fi
+  exit "$code"
+fi
+
+place() { # source destination
+  mkdir -p -- "$(dirname -- "$2")"
+  if [ -L "$2" ]; then rm -f -- "$2"; fi # a link planted in the repository must not redirect the write
+  cp -- "$1" "$2"
+}
+place "$work/report.json" "$report"
+if [ -n "${KEV_SARIF_PATH:-}" ]; then
+  tool "$@" --kev "$catalog" --exit-zero --format sarif --output "$work/report.sarif"
+  place "$work/report.sarif" "$KEV_SARIF_PATH"
+fi
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  tool "$@" --kev "$catalog" --exit-zero --format markdown >> "$GITHUB_STEP_SUMMARY"
+fi
+
+counts=$(python3 -I -c '
+import json, sys
+s = json.load(open(sys.argv[1], encoding="utf-8"))["summary"]
+print(int(s["assets_flagged"]), int(s["distinct_cves"]))
+' "$work/report.json")
+flagged=${counts% *}
+if [ "$flagged" -gt 0 ]; then result=MATCHED; else result=CLEAN; fi
+emit "$result" "$flagged" "${counts#* }" "$report"
+if [ "${KEV_FAIL_ON_MATCH:-true}" != "true" ]; then code=0; fi
+exit "$code"
