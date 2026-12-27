@@ -1,5 +1,5 @@
 name: KEV Exposure Check
-description: Match CSV, JSON, or CycloneDX SBOM asset inventories against the CISA Known Exploited Vulnerabilities (KEV) catalog. Offline-first, stdlib-only, JSON/Markdown/SARIF.
+description: Match a CSV, JSON or CycloneDX inventory against the CISA Known Exploited Vulnerabilities catalog. Runs offline.
 author: Hernani Holding B.V.
 branding:
   icon: alert-triangle

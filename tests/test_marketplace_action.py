@@ -23,6 +23,8 @@ def run(cwd, **settings):
 def test_action_and_component_manifests_present():
     yml = (ROOT / "action.yml").read_text(encoding="utf-8")
     assert "using: composite" in yml and "branding:" in yml
+    description = next(line for line in yml.splitlines() if line.startswith("description: "))
+    assert len(description) - len("description: ") <= 125
     tpl = (ROOT / "templates" / "kev-exposure-check.yml").read_text(encoding="utf-8")
     assert tpl.startswith("spec:\n") and "\n---\n" in tpl
 
@@ -50,7 +52,7 @@ def test_failed_run_never_reports_an_older_report_as_clean(tmp_path):
     (tmp_path / "rep.json").write_text('{"summary": {"assets_flagged": 0, "distinct_cves": 0}}', encoding="utf-8")
     res, out = run(tmp_path, KEV_INVENTORY_PATH="missing.csv", KEV_REPORT_PATH="rep.json")
     assert res.returncode == 3
-    assert out == {"result": "ERROR", "assets_flagged": "0", "distinct_cves": "0", "report_path": ""}
+    assert out == {"result": "ERROR", "assets_flagged": "", "distinct_cves": "", "report_path": ""}
 
 
 def test_missing_settings_are_usage_errors_with_an_output(tmp_path):
@@ -84,3 +86,16 @@ def test_a_link_at_the_report_path_is_replaced_not_followed(tmp_path):
     res, _ = run(tmp_path, KEV_INVENTORY_PATH=str(FIX / "sbom.cdx.json"), KEV_REPORT_PATH="rep.json")
     assert res.returncode == 1, res.stderr
     assert other.read_text(encoding="utf-8") == "keep" and not (tmp_path / "rep.json").is_symlink()
+
+
+def test_a_line_break_in_the_report_path_cannot_add_outputs(tmp_path):
+    for bad in ("rep.json\nresult=PASS", "rep.json\rresult=PASS"):
+        (tmp_path / "out.txt").unlink(missing_ok=True)
+        res, out = run(tmp_path, KEV_INVENTORY_PATH=str(FIX / "sbom.cdx.json"), KEV_REPORT_PATH=bad)
+        assert res.returncode == 2 and out["result"] == "ERROR" and out["report_path"] == ""
+
+
+def test_a_report_that_cannot_be_written_is_an_error_not_a_finding(tmp_path):
+    (tmp_path / "file").write_text("", encoding="utf-8")
+    res, out = run(tmp_path, KEV_INVENTORY_PATH=str(FIX / "sbom.cdx.json"), KEV_REPORT_PATH="file/rep.json")
+    assert res.returncode == 3 and out["result"] == "ERROR"

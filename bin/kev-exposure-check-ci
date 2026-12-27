@@ -22,9 +22,18 @@ emit() { # result assets_flagged distinct_cves report_path
     printf 'result=%s\nassets_flagged=%s\ndistinct_cves=%s\nreport_path=%s\n' "$1" "$2" "$3" "$4" >> "$out_file"
   fi
 }
+
+# A line break in the path would add lines of its own to the step outputs.
+case "$report" in
+  *[[:cntrl:]]*)
+    printf 'error: report-path holds a control character\n' >&2
+    emit ERROR "" "" ""
+    exit 2
+    ;;
+esac
 usage() {
   printf 'error: %s\n' "$1" >&2
-  emit ERROR 0 0 ""
+  emit ERROR "" "" ""
   exit 2
 }
 
@@ -57,17 +66,21 @@ else
   tool "$@" --fetch --save-kev "$catalog" --format json --output "$work/report.json" || code=$?
 fi
 if [ "$code" -gt 1 ] || [ ! -f "$work/report.json" ]; then
-  emit ERROR 0 0 ""
+  emit ERROR "" "" ""
   if [ "$code" -le 1 ]; then code=3; fi
   exit "$code"
 fi
 
 place() { # source destination
-  mkdir -p -- "$(dirname -- "$2")"
+  mkdir -p -- "$(dirname -- "$2")" || return 1
   if [ -L "$2" ]; then rm -f -- "$2"; fi # a link planted in the repository must not redirect the write
   cp -- "$1" "$2"
 }
-place "$work/report.json" "$report"
+if ! place "$work/report.json" "$report"; then
+  printf 'error: cannot write the report\n' >&2
+  emit ERROR "" "" ""
+  exit 3
+fi
 if [ -n "${KEV_SARIF_PATH:-}" ]; then
   tool "$@" --kev "$catalog" --exit-zero --format sarif --output "$work/report.sarif"
   place "$work/report.sarif" "$KEV_SARIF_PATH"
