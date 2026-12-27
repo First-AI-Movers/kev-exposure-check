@@ -1,6 +1,6 @@
 # Disclosure review before publication
 
-Reviewed 2026-12-24 on the staged directory as it would be published (every file under it, including `.github/`, tests and
+Reviewed 2026-12-27 on version 1.0.0 (every file under it, including `.github/`, tests and
 fixtures). Method: a recursive case-insensitive grep over all files, then a read of each hit. The same grep is repeated by the
 owner's pre-publication step on the repository's first commit.
 
@@ -20,7 +20,7 @@ three or more digits); credentials (`ghp_`, `github_pat_`, `xox[bp]-`, `AKIA`, `
 | Email addresses | 0 | none to fix. `pyproject.toml` carries a company name only, no address |
 | Personal names | 0 | none to fix |
 | Company and brand | 3 lines (`pyproject.toml` author, `NOTICE`, README licence section) | **intended**: the licence holder "Hernani Holding B.V." and the brand "First AI Movers" appear only as the copyright holder, as the licence needs |
-| False positives | 6 lines | the word "cell" inside the helper `_cell` in `report.py`; not a node name |
+| False positives | the word "cell" in 3 files | the helper `_cell` in `report.py`, and table-cell wording in two test files; not a node name |
 
 Other checks:
 

@@ -4,8 +4,10 @@ from __future__ import annotations
 import csv
 import io
 import json
-import os
+import re
 from dataclasses import dataclass, field
+from pathlib import PurePath
+from urllib.parse import unquote
 
 MAX_BYTES = 100 * 1024 * 1024
 VENDOR_KEYS = ("vendor", "supplier", "publisher", "manufacturer")
@@ -25,9 +27,17 @@ class Asset:
     version: str
     source: str
     identities: list[tuple[str, str]] = field(default_factory=list)  # extra (vendor, product), e.g. from a CPE
+    line: int | None = None  # the CSV line the row ends on; JSON gives no line numbers
 
     def all_identities(self) -> list[tuple[str, str]]:
         return [(self.vendor, self.product)] + list(self.identities)
+
+
+def label(path: str) -> str:
+    """How reports name a file: the path as typed when it stays below the current folder, else only the file name,
+    so that no absolute host path is written."""
+    p = PurePath(path)
+    return p.name if p.anchor or p.drive or ".." in p.parts else p.as_posix()
 
 
 def _first(row: dict, keys) -> str:
@@ -38,30 +48,41 @@ def _first(row: dict, keys) -> str:
     return ""
 
 
-def _from_row(row: dict, source: str, ordinal: int) -> Asset | None:
+def _from_row(row: dict, source: str, ordinal: int, line: int | None = None) -> Asset | None:
     row = {str(k).strip().lower(): v for k, v in row.items() if k is not None}
     product = _first(row, PRODUCT_KEYS)
     if not product:
         return None
     asset = _first(row, ASSET_KEYS) or f"{source}#{ordinal}"
-    return Asset(asset, _first(row, VENDOR_KEYS), product, _first(row, ("version",)), source)
+    return Asset(asset, _first(row, VENDOR_KEYS), product, _first(row, ("version",)), source, line=line)
 
 
 def _cpe_identity(cpe: str) -> tuple[str, str] | None:
-    parts = cpe.split(":")
-    if len(parts) >= 5 and parts[0] == "cpe" and parts[1] == "2.3":
-        vendor, product = parts[3], parts[4]
-    elif len(parts) >= 5 and parts[0] == "cpe" and parts[1].startswith("/"):
-        vendor, product = parts[2], parts[3]
+    if cpe.startswith("cpe:2.3:"):
+        parts = re.split(r"(?<!\\):", cpe)
+        if len(parts) < 5:
+            return None
+        vendor = parts[3].replace(r"\:", ":").replace("_", " ")
+        product = parts[4].replace(r"\:", ":").replace("_", " ")
+    elif cpe.startswith("cpe:/"):
+        parts = cpe.split(":")
+        if len(parts) < 4:
+            return None
+        vendor = unquote(parts[2]).replace("_", " ")
+        product = unquote(parts[3]).replace("_", " ")
     else:
         return None
     if vendor in ("*", "-", "") or product in ("*", "-", ""):
         return None
-    return vendor.replace("_", " "), product.replace("_", " ")
+    return vendor, product
 
 
 def _walk_components(components, source: str, out: list[Asset], skipped: list[dict], counter: list[int]) -> None:
-    for comp in components or []:
+    if not isinstance(components, list):
+        return
+    if len(counter) > 1 and counter[1] > 100:
+        raise InventoryError(f"{source}: CycloneDX components nested too deeply")
+    for comp in components:
         if not isinstance(comp, dict):
             continue
         counter[0] += 1
@@ -79,20 +100,30 @@ def _walk_components(components, source: str, out: list[Asset], skipped: list[di
             out.append(a)
         else:
             skipped.append({"source": source, "line": None, "reason": f"component {counter[0]} has no name or cpe"})
-        _walk_components(comp.get("components"), source, out, skipped, counter)
+        nested = comp.get("components")
+        if nested is not None and not isinstance(nested, list):
+            skipped.append({"source": source, "line": None,
+                            "reason": f"component {counter[0]} has nested 'components' that are not a list; they were not read"})
+        elif nested:
+            if len(counter) == 1:
+                counter.append(1)
+            counter[1] += 1
+            try:
+                _walk_components(nested, source, out, skipped, counter)
+            finally:
+                counter[1] -= 1
 
 
 def read(path: str) -> tuple[list[Asset], list[dict]]:
     """Return (assets, skipped). Skipped rows are reported, never silently dropped."""
-    source = os.path.basename(path)
+    source = label(path)
     try:
-        size = os.path.getsize(path)
-        if size > MAX_BYTES:
-            raise InventoryError(f"{source}: larger than the 100 MiB safety cap")
         with open(path, "rb") as fh:
-            raw = fh.read()
+            raw = fh.read(MAX_BYTES + 1)
     except OSError as exc:
         raise InventoryError(f"{source}: {exc.strerror or exc}") from exc
+    if len(raw) > MAX_BYTES:
+        raise InventoryError(f"{source}: larger than the 100 MiB safety cap")
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
@@ -100,24 +131,35 @@ def read(path: str) -> tuple[list[Asset], list[dict]]:
     assets: list[Asset] = []
     skipped: list[dict] = []
     if source.lower().endswith(".csv"):
-        reader = csv.DictReader(io.StringIO(text))
-        if not reader.fieldnames:
-            raise InventoryError(f"{source}: empty CSV")
-        for ordinal, row in enumerate(reader, start=2):
-            if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
-                continue
-            a = _from_row(row, source, ordinal)
-            if a is None:
-                skipped.append({"source": source, "line": ordinal, "reason": "no product column value"})
-            else:
-                assets.append(a)
+        try:
+            reader = csv.DictReader(io.StringIO(text))
+            fieldnames = reader.fieldnames
+            if not fieldnames:
+                raise InventoryError(f"{source}: empty CSV")
+            norm_headers = {str(h).strip().lower() for h in fieldnames if h is not None}
+            if not (norm_headers & set(PRODUCT_KEYS)):
+                raise InventoryError(f"{source}: CSV header must include one of: {', '.join(PRODUCT_KEYS)}")
+            for row in reader:
+                line_no = reader.line_num
+                if not any((v or "").strip() for v in row.values() if isinstance(v, str)):
+                    continue
+                a = _from_row(row, source, line_no, line_no)
+                if a is None:
+                    skipped.append({"source": source, "line": line_no, "reason": "no product column value"})
+                else:
+                    assets.append(a)
+        except csv.Error as exc:
+            raise InventoryError(f"{source}: malformed CSV: {exc}") from exc
         return assets, skipped
     try:
         doc = json.loads(text)
-    except ValueError as exc:
+    except (ValueError, RecursionError) as exc:
         raise InventoryError(f"{source}: not CSV by name and not valid JSON: {exc}") from exc
     if isinstance(doc, dict) and doc.get("bomFormat") == "CycloneDX":
-        _walk_components(doc.get("components"), source, assets, skipped, [0])
+        comps = doc.get("components")
+        if comps is not None and not isinstance(comps, list):
+            raise InventoryError(f"{source}: CycloneDX 'components' must be a list")
+        _walk_components(comps, source, assets, skipped, [0])
         return assets, skipped
     rows = doc.get("assets") if isinstance(doc, dict) else doc
     if not isinstance(rows, list):

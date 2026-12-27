@@ -60,13 +60,25 @@ def match_asset(asset, index: Index, fuzzy: bool = False) -> list[dict]:
         if cur is None or RANK[tag] < cur[0]:
             best[id(g)] = (RANK[tag], g, tag if not note else f"{tag}|{note}")
 
-    for vendor, product in asset.all_identities():
+    identities = asset.all_identities()
+    # Evaluate vendor confirmation across ALL identities of the asset so an EXACT hit
+    # on one identity suppresses spurious PRODUCT_ONLY hits on other vendors for the same product.
+    confirmed_products: set[str] = set()
+    for vendor, product in identities:
+        npd = nz.norm_product(product)
+        if not npd or not vendor:
+            continue
+        nv = nz.norm_vendor(vendor, index.aliases)
+        if nv and any(g.nv == nv for g in index.by_product.get(npd, ())):
+            confirmed_products.add(npd)
+
+    for vendor, product in identities:
         npd = nz.norm_product(product)
         if not npd:
             continue
         nv = nz.norm_vendor(vendor, index.aliases) if vendor else ""
         same_product = index.by_product.get(npd, ())
-        vendor_confirmed = bool(nv) and any(g.nv == nv for g in same_product)
+        vendor_confirmed = npd in confirmed_products
         for g in same_product:
             if nv and nv == g.nv:
                 offer(g, EXACT, "")
@@ -83,13 +95,13 @@ def match_asset(asset, index: Index, fuzzy: bool = False) -> list[dict]:
             for g in index.by_vendor.get(nv, ()):
                 if g.catch_all:
                     offer(g, FUZZY, f"catalog lists this vendor under catch-all product '{g.product}'; vendor-level hit")
-                elif nz.related_by_containment(ptoks, g.tokens, True):
+                elif g.np != npd and nz.related_by_containment(ptoks, g.tokens, True):
                     offer(g, FUZZY, "product names share tokens by containment")
         else:
             seen: set[int] = set()
             for t in sorted(ptoks):
                 for g in index.by_token.get(t, ()):
-                    if id(g) in seen or g.catch_all:
+                    if id(g) in seen or g.catch_all or g.np == npd:  # an equal name was decided above
                         continue
                     seen.add(id(g))
                     if nz.related_by_containment(ptoks, g.tokens, False):
@@ -106,11 +118,11 @@ def _exposure(tag: str, note: str, g: Group) -> dict:
     cves = [
         {
             "cveID": e["cveID"],
-            "name": e.get("vulnerabilityName", ""),
-            "dateAdded": e.get("dateAdded", ""),
-            "dueDate": e.get("dueDate", ""),
-            "knownRansomwareCampaignUse": e.get("knownRansomwareCampaignUse", "Unknown"),
-            "requiredAction": e.get("requiredAction", ""),
+            "name": e.get("vulnerabilityName") or "",
+            "dateAdded": e.get("dateAdded") or "",
+            "dueDate": e.get("dueDate") or "",
+            "knownRansomwareCampaignUse": e.get("knownRansomwareCampaignUse") or "Unknown",
+            "requiredAction": e.get("requiredAction") or "",
         }
         for e in g.entries
     ]
