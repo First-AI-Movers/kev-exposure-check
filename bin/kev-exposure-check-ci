@@ -1,6 +1,7 @@
 #!/bin/sh
 # Shared CI entrypoint for kev-exposure-check (GitHub Action + GitLab CI/CD component).
-# Exit codes are the tool's own: 0 clean (or fail-on-match=false), 1 matched, 2 usage, 3 input unreadable.
+# Exit codes are the tool's own: 0 clean (or fail-on-match=false), 1 matched, 2 usage, 3 input unreadable,
+# 4 ran, but not every entry could be read with certainty. fail-on-match=false does not hide a 4.
 # Reports are written to a private directory first, so a failed run can never publish an older report as its result.
 # With fetch=true the catalog is downloaded once and every report is made from that one copy.
 set -eu
@@ -56,7 +57,7 @@ else
   catalog="$work/kev.json"
   tool "$@" --fetch --save-kev "$catalog" --format json --output "$work/report.json" || code=$?
 fi
-if [ "$code" -gt 1 ] || [ ! -f "$work/report.json" ]; then
+if [ "$code" -gt 1 ] && [ "$code" -ne 4 ] || [ ! -f "$work/report.json" ]; then
   emit ERROR 0 0 ""
   if [ "$code" -le 1 ]; then code=3; fi
   exit "$code"
@@ -67,13 +68,18 @@ place() { # source destination
   if [ -L "$2" ]; then rm -f -- "$2"; fi # a link planted in the repository must not redirect the write
   cp -- "$1" "$2"
 }
+again() { # the same run in another format; 4 was reported above and must not end the script here
+  rc=0
+  tool "$@" || rc=$?
+  if [ "$rc" -ne 0 ] && [ "$rc" -ne 4 ]; then exit "$rc"; fi
+}
 place "$work/report.json" "$report"
 if [ -n "${KEV_SARIF_PATH:-}" ]; then
-  tool "$@" --kev "$catalog" --exit-zero --format sarif --output "$work/report.sarif"
+  again "$@" --kev "$catalog" --exit-zero --format sarif --output "$work/report.sarif"
   place "$work/report.sarif" "$KEV_SARIF_PATH"
 fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-  tool "$@" --kev "$catalog" --exit-zero --format markdown >> "$GITHUB_STEP_SUMMARY"
+  again "$@" --kev "$catalog" --exit-zero --format markdown >> "$GITHUB_STEP_SUMMARY"
 fi
 
 counts=$(python3 -I -c '
@@ -82,7 +88,7 @@ s = json.load(open(sys.argv[1], encoding="utf-8"))["summary"]
 print(int(s["assets_flagged"]), int(s["distinct_cves"]))
 ' "$work/report.json")
 flagged=${counts% *}
-if [ "$flagged" -gt 0 ]; then result=MATCHED; else result=CLEAN; fi
+if [ "$code" -eq 4 ]; then result=INCOMPLETE; elif [ "$flagged" -gt 0 ]; then result=MATCHED; else result=CLEAN; fi
 emit "$result" "$flagged" "${counts#* }" "$report"
-if [ "${KEV_FAIL_ON_MATCH:-true}" != "true" ]; then code=0; fi
+if [ "${KEV_FAIL_ON_MATCH:-true}" != "true" ] && [ "$code" -eq 1 ]; then code=0; fi
 exit "$code"

@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Entries that cannot be read no longer disappear behind a clean result.** They are named with their content under "Check these entries", the report
+  says INCOMPLETE, and the new exit code 4 is used instead of 0 or 1. This holds for a row without a product, a CSV row with more or fewer cells
+  than the header, and a component that is no object, has no name, or stands at a place that is not read. The GitHub Action gives the result INCOMPLETE.
+- The main component of an SBOM (`metadata.component`) and its services are read.
+
 ## 1.0.0
 
 - Added a GitHub Action (`action.yml`) and a GitLab CI/CD component (`templates/kev-exposure-check.yml`). The check runs isolated from the

@@ -16,10 +16,10 @@ def run(capsys, *extra):
 
 def test_exit_codes_and_markdown(capsys):
     code, cap = run(capsys)
-    assert code == 1
+    assert code == 4
     assert "## Read this first" in cap.out
     assert "does not mean the installed version is vulnerable" in cap.out
-    assert run(capsys, "--exit-zero")[0] == 0
+    assert run(capsys, "--exit-zero")[0] == 4
 
 
 def test_json_report_is_deterministic_and_has_no_clock(capsys):
@@ -38,7 +38,7 @@ def test_input_order_does_not_change_report(capsys):
     code = cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(FIX / "sbom.cdx.json"), "-i", str(FIX / "inventory.csv"),
                      "--format", "json"])
     rev = capsys.readouterr().out
-    assert code == 1 and json.loads(fwd)["assets"] == json.loads(rev)["assets"]
+    assert code == 4 and json.loads(fwd)["assets"] == json.loads(rev)["assets"]
 
 
 def test_fuzzy_adds_only_fuzzy(capsys):
@@ -85,7 +85,7 @@ def test_output_file_and_no_network_by_default(tmp_path, monkeypatch):
     monkeypatch.setattr(urllib.request, "urlopen", boom)
     monkeypatch.setattr(urllib.request, "build_opener", boom)
     out = tmp_path / "r.md"
-    assert cli.main(BASE + ["-o", str(out)]) == 1
+    assert cli.main(BASE + ["-o", str(out)]) == 4
     assert out.read_text().startswith("# KEV exposure report")
 
 
@@ -110,7 +110,7 @@ def test_fetch_uses_only_the_official_url(monkeypatch, tmp_path):
     monkeypatch.setattr(urllib.request, "build_opener", lambda *a: FakeOpener())
     save = tmp_path / "saved.json"
     code = cli.main(["--fetch", "--save-kev", str(save), "-i", str(FIX / "inventory.csv"), "--format", "json", "-o", str(tmp_path / "o.json")])
-    assert code == 1 and seen == ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"]
+    assert code == 4 and seen == ["https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json"]
     assert save.read_bytes() == (FIX / "kev_mini.json").read_bytes()
 
 
@@ -146,7 +146,7 @@ def test_output_unwritable_and_empty_alias_and_whitespace_kev(capsys, tmp_path):
 def test_sarif_output_is_valid_and_deterministic(capsys):
     code1, cap1 = run(capsys, "--format", "sarif", "--as-of", "2099-02-01")
     code2, cap2 = run(capsys, "--format", "sarif", "--as-of", "2099-02-01")
-    assert code1 == 1 and code2 == 1 and cap1.out == cap2.out
+    assert code1 == 4 and code2 == 4 and cap1.out == cap2.out
     sarif = json.loads(cap1.out)
     assert sarif["version"] == "2.1.0"
     run_obj = sarif["runs"][0]
@@ -226,7 +226,7 @@ def test_as_of_exact_boundary_and_empty_due_date(tmp_path, capsys):
 
 def test_sarif_rules_cover_all_results_and_fuzzy_adds_notes(capsys):
     code, cap = run(capsys, "--format", "sarif", "--fuzzy")
-    assert code == 1
+    assert code == 4
     sarif = json.loads(cap.out)
     run_obj = sarif["runs"][0]
     rules = run_obj["tool"]["driver"]["rules"]
@@ -349,7 +349,7 @@ def test_unicode_product_punctuation_skipped_and_markdown_sanitized(tmp_path, ca
         {"asset": "punct-only", "vendor": "Acme", "product": "---"},
     ]))
     code = cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "json"])
-    assert code == 1
+    assert code == 4
     doc = json.loads(capsys.readouterr().out)
     assert doc["summary"]["assets_flagged"] == 1
     assert len(doc["inventory"]["skipped_rows"]) == 1
@@ -357,7 +357,7 @@ def test_unicode_product_punctuation_skipped_and_markdown_sanitized(tmp_path, ca
 
     code_md = cli.main(["--kev", str(kev_file), "-i", str(inv), "--format", "markdown"])
     md = capsys.readouterr().out
-    assert code_md == 1
+    assert code_md == 4
     assert "<script>" not in md and "\r" not in md and "&lt;script&gt;" in md
 
     # Markdown escapes [ and ] so links/images cannot be injected
@@ -492,3 +492,39 @@ def test_same_named_inventories_stay_apart_and_no_absolute_path_is_written(tmp_p
     assert pair == places("two dir/inv.csv", "one/inv.csv")
     assert [uri for uri, _ in places(str(tmp_path / "one" / "inv.csv"))] == ["inv.csv"]
     assert [uri for uri, _ in places("one/../one/inv.csv")] == ["inv.csv"]
+
+
+def test_what_cannot_be_read_is_named_and_the_run_is_incomplete(tmp_path, capsys):
+    sbom = {"bomFormat": "CycloneDX", "components": [{"name": "quiet"}]}
+    part = {"name": "Widget Server"}
+    files = {
+        "shift.csv": "asset,vendor,product,version\nfw,Examplesoft,,Widget Server,4\npc,Dell,Tool,1\n",
+        "more.csv": "asset,vendor,product,version\nfw,HQ,Examplesoft,Widget Server,4\n",
+        "fewer.csv": "asset,vendor,product,version\nfw,Widget Server,4\n",
+        "row.json": json.dumps([{"product": "Tool"}, {"name": "Widget Server"}]),
+        "text.json": json.dumps({**sbom, "components": [{"name": "quiet"}, "Widget Server"]}),
+        "noname.json": json.dumps({**sbom, "components": [{"name": "quiet"}, {"nmae": "Widget Server"}]}),
+        "ancestor.json": json.dumps({**sbom, "components": [{"name": "quiet", "pedigree": {"ancestors": [part]}}]}),
+        "formulation.json": json.dumps({**sbom, "formulation": [{"components": [part]}]}),
+        "targets.json": json.dumps({**sbom, "declarations": {"targets": {"components": [part]}}}),
+        "annotator.json": json.dumps({**sbom, "annotations": [{"annotator": {"component": part}}]}),
+    }
+    for name, text in files.items():
+        (tmp_path / name).write_text(text, encoding="utf-8")
+        for extra in ([], ["--exit-zero"], ["--format", "json"]):
+            assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(tmp_path / name), *extra]) == 4, name
+            cap = capsys.readouterr()
+            assert "Widget Server" in cap.out and "INCOMPLETE" in cap.err, name
+    (tmp_path / "header.csv").write_text("asset,vendor,product\n", encoding="utf-8")
+    assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(tmp_path / "header.csv")]) == 4
+
+
+def test_the_main_component_and_the_services_of_an_sbom_are_read(tmp_path, capsys):
+    maker = {"name": "Examplesoft"}
+    for part in ({"metadata": {"component": {"name": "Widget Server", "supplier": maker}}}, {"services": [{"name": "Widget Server", "provider": maker}]},
+                 {"services": [{"name": "outer", "services": [{"name": "Widget Server", "provider": maker}]}]},
+                 {"metadata": {"component": {"name": "outer", "components": [{"name": "Widget Server", "supplier": maker}]}}}):
+        (tmp_path / "s.json").write_text(json.dumps({"bomFormat": "CycloneDX", "components": [{"name": "quiet"}], **part}), encoding="utf-8")
+        assert cli.main(["--kev", str(FIX / "kev_mini.json"), "-i", str(tmp_path / "s.json"), "--format", "json"]) == 1
+        report = json.loads(capsys.readouterr().out)
+        assert report["complete"] and report["summary"]["exposures_by_confidence"]["EXACT"] == 1

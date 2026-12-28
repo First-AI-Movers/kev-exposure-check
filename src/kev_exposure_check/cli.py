@@ -110,6 +110,8 @@ def main(argv: list[str] | None = None) -> int:
         assets, skipped = [], []
         for path in args.inventory:
             a, s = inventory.read(path)
+            if not a and not s:
+                s = [{"source": inventory.label(path), "line": None, "reason": "there is nothing to check in this file", "cells": []}]
             assets += a
             skipped += s
     except (kev.KevError, inventory.InventoryError, OSError) as exc:
@@ -122,7 +124,8 @@ def main(argv: list[str] | None = None) -> int:
         if any(norm_product(prod) for _, prod in a.all_identities()):
             matchable_assets.append(a)
         else:
-            skipped.append({"source": a.source, "line": None, "reason": f"asset '{a.asset}' product has no searchable characters"})
+            skipped.append({"source": a.source, "line": None, "reason": f"asset '{a.asset}' product has no searchable characters",
+                            "cells": [c for c in (a.asset, a.vendor, a.product, a.version) if c]})
     assets = matchable_assets
     index = matcher.Index(entries, aliases)
     results = [matcher.match_asset(a, index, args.fuzzy) for a in assets]
@@ -144,7 +147,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: could not write output: {exc}", file=sys.stderr)
         return 3
     if skipped:
-        print(f"warning: {len(skipped)} inventory row(s) skipped (see the JSON report)", file=sys.stderr)
+        print(f"warning: {len(skipped)} inventory row(s) skipped", file=sys.stderr)
+    if not rep["complete"]:
+        print("INCOMPLETE: not every entry could be read with certainty, so a match may be missing; the Markdown and the JSON report name them",
+              file=sys.stderr)
+        return 4
     return 0 if args.exit_zero or rep["summary"]["assets_flagged"] == 0 else 1
 
 

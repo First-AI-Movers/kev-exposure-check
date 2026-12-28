@@ -3,12 +3,19 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / "tests" / "fixtures"
+
+
+def clean_sbom(folder):
+    """The sample SBOM without its nameless component, so that the run is complete."""
+    doc = json.loads((FIX / "sbom.cdx.json").read_text(encoding="utf-8"))
+    doc["components"] = [part for part in doc["components"] if part.get("name")]
+    (folder / "sbom.cdx.json").write_text(json.dumps(doc), encoding="utf-8")
+    return "sbom.cdx.json"
 
 
 def run(cwd, **settings):
@@ -28,7 +35,7 @@ def test_action_and_component_manifests_present():
 
 
 def test_match_fails_the_step_and_sarif_is_the_tools_own(tmp_path):
-    shutil.copy(FIX / "sbom.cdx.json", tmp_path / "sbom.cdx.json")
+    clean_sbom(tmp_path)
     res, out = run(tmp_path, KEV_INVENTORY_PATH="sbom.cdx.json", KEV_REPORT_PATH="r/rep.json",
                    KEV_SARIF_PATH="r/rep.sarif", GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"))
     assert res.returncode == 1, res.stderr
@@ -42,7 +49,7 @@ def test_match_fails_the_step_and_sarif_is_the_tools_own(tmp_path):
 
 
 def test_fail_on_match_false_reports_the_match_and_passes(tmp_path):
-    res, out = run(tmp_path, KEV_INVENTORY_PATH=str(FIX / "sbom.cdx.json"), KEV_FAIL_ON_MATCH="false")
+    res, out = run(tmp_path, KEV_INVENTORY_PATH=clean_sbom(tmp_path), KEV_FAIL_ON_MATCH="false")
     assert res.returncode == 0 and out["result"] == "MATCHED"
 
 
@@ -72,7 +79,7 @@ def test_a_repository_cannot_replace_the_tool_or_the_standard_library(tmp_path):
     (tmp_path / "kev_exposure_check").mkdir()
     for name in ("kev_exposure_check/__init__.py", "kev_exposure_check/__main__.py", "json.py", "argparse.py"):
         (tmp_path / name).write_text(hijack, encoding="utf-8")
-    res, out = run(tmp_path, KEV_INVENTORY_PATH=str(FIX / "sbom.cdx.json"), PYTHONPATH=str(tmp_path))
+    res, out = run(tmp_path, KEV_INVENTORY_PATH=clean_sbom(tmp_path), PYTHONPATH=str(tmp_path))
     assert not (tmp_path / "hijacked").exists()
     assert res.returncode == 1 and out["result"] == "MATCHED"
 
@@ -81,6 +88,15 @@ def test_a_link_at_the_report_path_is_replaced_not_followed(tmp_path):
     other = tmp_path / "other.txt"
     other.write_text("keep", encoding="utf-8")
     (tmp_path / "rep.json").symlink_to(other)
-    res, _ = run(tmp_path, KEV_INVENTORY_PATH=str(FIX / "sbom.cdx.json"), KEV_REPORT_PATH="rep.json")
+    res, _ = run(tmp_path, KEV_INVENTORY_PATH=clean_sbom(tmp_path), KEV_REPORT_PATH="rep.json")
     assert res.returncode == 1, res.stderr
     assert other.read_text(encoding="utf-8") == "keep" and not (tmp_path / "rep.json").is_symlink()
+
+
+def test_an_incomplete_run_is_never_clean(tmp_path):
+    for fail in ("true", "false"):
+        res, out = run(tmp_path, KEV_INVENTORY_PATH=str(FIX / "sbom.cdx.json"), KEV_FAIL_ON_MATCH=fail, KEV_REPORT_PATH="rep.json",
+                       KEV_SARIF_PATH="rep.sarif", GITHUB_STEP_SUMMARY=str(tmp_path / "summary.md"))
+        assert res.returncode == 4 and out["result"] == "INCOMPLETE" and out["report_path"] == "rep.json"
+        assert "INCOMPLETE" in (tmp_path / "summary.md").read_text(encoding="utf-8") and (tmp_path / "rep.sarif").stat().st_size > 0
+        (tmp_path / "out.txt").unlink()

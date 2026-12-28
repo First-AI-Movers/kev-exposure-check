@@ -42,7 +42,7 @@ inputs:
     default: ""
 outputs:
   result:
-    description: CLEAN, MATCHED, or ERROR.
+    description: CLEAN, MATCHED, INCOMPLETE (not every entry could be read with certainty; matches may be missing), or ERROR.
     value: ${{ steps.check.outputs.result }}
   assets-flagged:
     description: Number of assets with at least one KEV match.
