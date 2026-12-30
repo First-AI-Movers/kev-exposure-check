@@ -9,9 +9,14 @@ used by ransomware". Built for small organisations that keep a spreadsheet or an
 - **Standard library only**, Python 3.10 or newer. No dependencies, no telemetry.
 - **Deterministic.** The same inputs give the same bytes (no timestamp in the JSON report).
 
-> **Not reviewed yet (27 December 2026).** This version has not passed our independent review, and there is no release of it. It can miss a
-> product without a word, for example when your list writes a name in another way than the catalog, or when a damaged row still looks
-> right. Do not take "no match" as proof. A reviewed version follows.
+> **Not reviewed yet (note of 30 December 2026). Do not use this version as your only check.** There is no release of it, and it has not
+> passed our review.
+>
+> - **It can miss products that are in the catalog, without a word.** Examples: a name written in another way, a product in a column or a list that the tool does not know.
+> - **A match is not the whole list.** Other catalog entries for the same product can be missing from the report. Look your product up in the KEV catalog yourself.
+> - **`-o` and `--save-kev` replace a file without asking.** Never give them the name of your own inventory.
+>
+> A reviewed version follows. We name no date.
 
 ## Read this first: what a match means
 
