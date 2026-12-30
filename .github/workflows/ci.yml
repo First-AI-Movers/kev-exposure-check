@@ -28,8 +28,12 @@ jobs:
         run: ruff check --select E9,F .
       - name: Test
         run: python -m pytest -q
+      # The sample list holds one row without a product on purpose, so the right answer is 4 (incomplete), and only 4.
       - name: Smoke the installed command
-        run: kev-exposure-check --kev tests/fixtures/kev_mini.json -i tests/fixtures/inventory.csv --exit-zero > /dev/null
+        run: |
+          code=0
+          kev-exposure-check --kev tests/fixtures/kev_mini.json -i tests/fixtures/inventory.csv --exit-zero > /dev/null || code=$?
+          test "$code" -eq 4
 
   action:
     runs-on: ubuntu-latest
@@ -37,7 +41,9 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - id: matched
+      # This sample list holds one component without a name on purpose: the step must fail and say INCOMPLETE, not MATCHED.
+      - id: incomplete
+        continue-on-error: true
         uses: ./
         with:
           inventory-path: tests/fixtures/sbom.cdx.json
@@ -55,11 +61,13 @@ jobs:
           report-path: out/report.json
       - name: Check the outputs of both runs
         env:
-          MATCHED: ${{ steps.matched.outputs.result }}
+          INCOMPLETE: ${{ steps.incomplete.outputs.result }}
+          INCOMPLETE_STEP: ${{ steps.incomplete.outcome }}
           REFUSED: ${{ steps.refused.outputs.result }}
           REFUSED_STEP: ${{ steps.refused.outcome }}
         run: |
-          test "$MATCHED" = MATCHED
+          test "$INCOMPLETE" = INCOMPLETE
+          test "$INCOMPLETE_STEP" = failure
           test "$REFUSED" = ERROR
           test "$REFUSED_STEP" = failure
           python3 -c 'import json; assert json.load(open("out/report.sarif"))["runs"][0]["results"]'
