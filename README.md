@@ -12,6 +12,11 @@ used by ransomware". Built for small organisations that keep a spreadsheet or an
 > **Not reviewed yet (note of 30 December 2026). Do not use this version as your only check.** There is no release of it, and it has not
 > passed our review.
 >
+> **Example:** a row with `Windows` as vendor and `10 Pro` as product gives no match and exit code 0, although the catalog has many entries
+> for Microsoft Windows. If you use the exit code in a pipeline, do not read 0 as safe. The same happens with names written without a space or
+> without the maker, for example `Share Point`, `MicrosoftExchange` or `SMA 100`. Check such rows by hand in the catalog. A corrected version
+> is in work.
+>
 > - **It can miss products that are in the catalog, without a word.** Examples: a name written in another way, a product in a column or a list that the tool does not know.
 > - **A match is not the whole list.** Other catalog entries for the same product can be missing from the report. Look your product up in the KEV catalog yourself.
 > - **`-o` and `--save-kev` replace a file without asking.** Never give them the name of your own inventory.
